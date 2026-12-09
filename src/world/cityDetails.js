@@ -286,7 +286,7 @@ export function buildCityDetails(city) {
     };
     panelMat.customProgramCacheKey = () => 'billboard';
     const panels = instanced(panelGeo, panelMat, boards, (b) => {
-      const o = b.legs ? 0.14 : 0.06;
+      const o = 0.125;
       return compose(b.x + Math.sin(b.rot) * o, b.y + b.h / 2, b.z + Math.cos(b.rot) * o, b.rot, b.w, b.h, 1);
     }, { cast: false });
     add(panels);

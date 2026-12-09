@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { worldUniforms } from './materials.js';
+import { facadeUniforms, FACADE_LAYERS, groundUniforms } from './facadeTextures.js';
 
 /**
  * Facade material shared by every building box in the city (instanced, axis-aligned unit boxes).
@@ -40,6 +41,16 @@ const VERT_MAIN = /* glsl */ `
 `;
 
 const FRAG_PARS = /* glsl */ `
+precision highp sampler2DArray;
+uniform sampler2DArray uFacA;
+uniform sampler2DArray uFacN;
+uniform sampler2DArray uFacR;
+uniform vec4 uFacMeta[${FACADE_LAYERS}];
+uniform float uFacReady;
+uniform sampler2DArray uGndA;
+uniform sampler2DArray uGndN;
+uniform float uGndReady;
+vec2 gRoofBump = vec2(0.0);
 uniform float uNight;
 uniform float uTime;
 uniform float uInterior;
@@ -162,6 +173,15 @@ void bldShade(inout vec3 albedo) {
     float gravel = bn2(rp * 6.0) * 0.5 + bn2(rp * 23.0) * 0.5;
     float ballast = step(0.4, rtype) * step(rtype, 0.65);
     rc *= mix(0.92 + 0.12 * bh21(vec2(sheetId, seed)), 0.7 + 0.45 * gravel, ballast);
+    if (uGndReady > 0.5) {
+      // scanned roof surfaces: gravel ballast, grey membrane or dark concrete
+      float RL = ballast > 0.5 ? 3.0 : (rtype > 0.85 ? 4.0 : (rtype < 0.4 ? 4.0 : 5.0));
+      vec2 ruv = rs / (ballast > 0.5 ? 1.6 : 3.2) + seed * 9.0;
+      vec4 rA = texture(uGndA, vec3(ruv, RL)), rN = texture(uGndN, vec3(ruv, RL));
+      vec3 tint = rtype < 0.4 ? vec3(0.55) : (rtype > 0.85 ? vec3(0.85) : vec3(0.75));
+      rc = rA.rgb * (ballast > 0.5 ? vec3(0.8) : tint) * (0.9 + 0.12 * bh21(vec2(sheetId, seed)));
+      gRoofBump = (rN.rg * 2.0 - 1.0) * (ballast > 0.5 ? 1.2 : 0.6);
+    }
     rc = mix(rc, rc * 1.12 + 0.008, lap * (1.0 - ballast) * (1.0 - smoothstep(0.02, 0.08, fwidth(rs.x / sheetW))));
     // ponding stains and dirt toward drains
     float pond = smoothstep(0.55, 0.75, bfbm(rp * 0.09 + seed * 3.0));
@@ -200,6 +220,7 @@ void bldShade(inout vec3 albedo) {
     }
     albedo = rc;
     gRough = mix(0.92, 0.45, pond * (1.0 - ballast));
+    gNw = normalize(vec3(gRoofBump.x, 1.0, gRoofBump.y));
     return;
   }
   if (N.y < -0.5) {
@@ -243,7 +264,7 @@ void bldShade(inout vec3 albedo) {
   bool inPier = type > 1.5 && type < 2.5 && edgeD < 0.5;
 
   // ---------------------------------------------------------------- storefronts
-  bool store = onGround && vWPos.y < 4.7 && type < 4.5 && wFace > 6.0;
+  bool store = onGround && vWPos.y < 4.7 && (type < 4.5 || type > 9.5) && wFace > 6.0;
   float signBand = 0.0;
   vec2 sid = vec2(0.0);
   float nb = max(1.0, floor(wFace / 4.2));
@@ -266,6 +287,90 @@ void bldShade(inout vec3 albedo) {
     far = smoothstep(0.22, 0.6, max(aa.x, aa.y));
     signBand = band(vWPos.y, 3.85, 4.55, 0.02) * band(bf, 0.04, 0.96, 0.01);
     inPier = false;
+    if (type > 9.5) type = 0.0; // photographed buildings use the procedural shopfront
+  }
+
+  // ---------------------------------------------------------------- photographed facades
+  if (type > 9.5 && !store && uFacReady > 0.5) {
+    float L = floor(type - 10.0 + 0.5);
+    vec4 lm = uFacMeta[int(L)];
+    float tileM = lm.x * floorH;                       // square tile, rows floors high
+    float bayW = tileM / lm.y;
+    float nBay = max(1.0, floor(wFace / bayW + 0.5));  // whole bays: piers land on the corners
+    vec2 uv = vec2(uf / wFace * nBay / lm.y + lm.z + floor(seed * 13.0) / lm.y,
+                   (vWPos.y - 4.7) / tileM + lm.w + floor(fract(seed * 7.3) * lm.x) / lm.x);
+    vec2 duvx = dFdx(uv), duvy = dFdy(uv);
+    float foot = max(length(duvx), length(duvy));
+    // parallax occlusion on the scanned height field (windows sit ~0.3 m behind the piers)
+    float near = 1.0 - smoothstep(0.0015, 0.006, foot);
+    if (near > 0.0) {
+      const int STEPS = 14;
+      float depthUV = 0.32 / tileM;
+      vec2 dir = vec2(rd.x, rd.y) / max(-rd.z, 0.2) * depthUV / float(STEPS);
+      float layerH = 1.0 / float(STEPS);
+      float cur = 1.0;
+      vec2 p = uv;
+      float h = texture(uFacN, vec3(p, L)).b;
+      float prevH = h, prevCur = cur;
+      for (int i = 0; i < STEPS; i++) {
+        if (h >= cur) break;
+        prevH = h; prevCur = cur;
+        p += dir;
+        cur -= layerH;
+        h = textureGrad(uFacN, vec3(p, L), duvx, duvy).b;
+      }
+      // refine between the last two layers
+      float a = (h - cur), b = (prevH - prevCur);
+      float t = clamp(a / (a - b + 1e-5), 0.0, 1.0);
+      vec2 hit = mix(p, p - dir, t);
+      uv = mix(uv, hit, near);
+    }
+    vec4 tA = textureGrad(uFacA, vec3(uv, L), duvx, duvy);
+    vec4 tN = textureGrad(uFacN, vec3(uv, L), duvx, duvy);
+    vec4 tR = textureGrad(uFacR, vec3(uv, L), duvx, duvy);
+    vec3 c = tA.rgb;
+    float glassM = tR.g;
+    // break up tiling: large-scale tone shifts, rain streaks, soot near the street and the roofline
+    float tone = 0.86 + 0.26 * bnoise;
+    float streakT = smoothstep(0.55, 0.95, bn2(vec2(uf * 0.9 + seed * 31.0, vWPos.y * 0.04)));
+    float soot = (onGround ? 1.0 - smoothstep(4.7, 12.0, vWPos.y) : 0.0) * 0.25 + (1.0 - smoothstep(0.0, 3.0, yTop)) * 0.18;
+    float wallK = 1.0 - glassM;
+    c *= mix(1.0, tone * (1.0 - streakT * 0.2) * (1.0 - soot), wallK);
+    c *= mix(1.0, 0.85 + 0.3 * fract(seed * 5.7), 0.5);      // per-building variation
+    // tangent-space normal: T = along the face, up = +Y
+    vec3 tn = vec3(tN.rg * 2.0 - 1.0, 0.0);
+    tn.xy *= 1.4;
+    tn.z = sqrt(max(0.05, 1.0 - dot(tn.xy, tn.xy)));
+    vec3 nW = normalize(T * tn.x + vec3(0.0, 1.0, 0.0) * tn.y + N * tn.z);
+    // glass: specular from the scan, darkened when facing other buildings
+    vec3 Rw = reflect(V, nW);
+    float e0 = clamp((55.0 - vWPos.y) / 70.0, 0.0, 0.7);
+    gSpecOcc = mix(1.0, mix(0.2, 1.0, smoothstep(e0 - 0.08, e0 + 0.2, Rw.y)), glassM);
+    gRough = mix(clamp(tR.r, 0.35, 1.0), clamp(tR.r * 0.5, 0.04, 0.16), glassM);
+    gMetal = glassM * 0.45;
+    // interiors faintly visible through the glass by day
+    float fres = pow(1.0 - clamp(-dot(V, nW), 0.0, 1.0), 4.0);
+    vec2 wc = floor(uv * vec2(lm.y, lm.x)) + seed * 17.0;
+    float roomTone = 0.6 + 0.8 * bh21(wc);
+    gEmis += c * glassM * uInterior * 0.35 * roomTone * (1.0 - fres);
+    // night: photographed lit windows, switched per window so every building differs
+    // offices light up in runs of windows along a floor, not as single random cells
+    vec2 cellW = floor(uv * vec2(lm.y, lm.x));
+    float run = max(1.0, floor(lm.y / 6.0));
+    vec2 grp = vec2(floor(cellW.x / run), cellW.y) + seed * 17.0;
+    float litFrac = mix(0.12, 0.42, fract(seed * 3.1)) * (0.6 + 0.4 * bn2(vec2(cellW.y * 0.15, seed * 9.0)));
+    float on = step(bh21(grp + 3.7), litFrac);
+    vec3 lampC = mix(vec3(1.0, 0.72, 0.42), vec3(0.85, 0.9, 1.0), step(0.7, bh21(grp + 9.1)));
+    lampC *= 0.75 + 0.5 * bh21(grp + 1.3);
+    float em = tR.b;
+    gEmis += lampC * em * on * uNight * 0.75 * (1.0 - fres * 0.6);
+    // unlit offices still glow faintly (corridor lights, screens)
+    gEmis += vec3(0.5, 0.6, 0.8) * em * (1.0 - on) * uNight * 0.03;
+    gAO = mix(0.5, 1.0, smoothstep(0.0, 5.0, yIn + 4.7 * (onGround ? 0.0 : 1.0)));
+    if (yTop < 1.4 && vBScale.y > 6.0) gAO *= mix(0.72, 1.0, smoothstep(0.7, 1.4, yTop));
+    albedo = c;
+    gNw = nW;
+    return;
   }
 
   // ---------------------------------------------------------------- wall surface
@@ -361,7 +466,7 @@ void bldShade(inout vec3 albedo) {
       ? mix(vec3(1.0, 0.9, 0.76), vec3(0.8, 0.9, 1.0), step(0.68, tintR))
       : mix(vec3(1.0, 0.66, 0.36), vec3(1.0, 0.82, 0.58), step(0.6, tintR));
     if (tintR > 0.93 && office < 0.5) lightCol = vec3(0.45, 0.6, 1.0) * (0.75 + 0.25 * sin(uTime * 11.0 + rnd * 40.0) * sin(uTime * 3.7 + rnd * 9.0));
-    if (store) { lit = step(0.2, rnd) * (0.25 + 0.35 * uNight); lightCol = vec3(1.0, 0.88, 0.7); }
+    if (store) { lit = step(0.15, rnd) * (0.55 + 0.25 * uNight); lightCol = vec3(1.0, 0.9, 0.76); }
 
     // glass colour
     float tinted = type > 0.5 && type < 1.5 ? 1.0 : 0.0;
@@ -398,6 +503,7 @@ void bldShade(inout vec3 albedo) {
     vec3 farInterior = vec3(0.5, 0.48, 0.45) * uInterior * 0.4 + lightCol * 0.38 * lit;
     interior = mix(interior, farInterior, far);
     interior *= mix(1.0, 0.35, tinted);
+    if (store) interior *= 2.2 - 1.0 * uNight;
     // mullions
     float mull = 0.0;
     if (type < 0.5 || (type > 2.5 && type < 3.5)) {
@@ -446,7 +552,7 @@ void bldShade(inout vec3 albedo) {
       vec3 Rw = reflect(V, normalize(wN));
       float e0 = clamp((55.0 - vWPos.y) / 70.0, 0.0, 0.7);
       float skyVis = smoothstep(e0 - 0.08, e0 + 0.2, Rw.y);
-      gSpecOcc = mix(1.0, mix(0.18, 1.0, skyVis), gm);
+      gSpecOcc = mix(1.0, mix(store ? 0.55 : 0.18, 1.0, skyVis), gm);
     }
     glassCol = interior;
     // curtain wall panels are slightly out of plane: breaks up reflections
@@ -486,7 +592,7 @@ void bldShade(inout vec3 albedo) {
   }
 
   // ambient occlusion: contact with the ground / lower roof, and under cornices
-  gAO = (vBScale.y < 2.5 || min(vBScale.x, vBScale.z) < 1.0) ? 1.0 : mix(0.42, 1.0, smoothstep(0.0, 4.5, yIn));
+  gAO = (vBScale.y < 2.5 || min(vBScale.x, vBScale.z) < 1.0) ? 1.0 : mix(0.6, 1.0, smoothstep(0.0, 4.5, yIn));
   if (yTop < 1.4 && vBScale.y > 6.0) gAO *= mix(0.7, 1.0, smoothstep(0.7, 1.4, yTop));
   albedo = col;
   gNw = wN;
@@ -499,6 +605,7 @@ export function createBuildingMaterial() {
     shader.uniforms.uNight = worldUniforms.uNight;
     shader.uniforms.uTime = worldUniforms.uTime;
     shader.uniforms.uInterior = worldUniforms.uInterior;
+    Object.assign(shader.uniforms, facadeUniforms, groundUniforms);
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\n' + VERT_PARS)
       .replace('#include <project_vertex>', '#include <project_vertex>\n' + VERT_MAIN);
@@ -514,6 +621,6 @@ export function createBuildingMaterial() {
         '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= gAO;\nreflectedLight.indirectSpecular *= mix(1.0, gAO, 0.6) * gSpecOcc;\nreflectedLight.directDiffuse *= mix(1.0, gAO, 0.35);'
       );
   };
-  mat.customProgramCacheKey = () => 'building-v2';
+  mat.customProgramCacheKey = () => 'building-v4';
   return mat;
 }

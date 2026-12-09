@@ -65,6 +65,17 @@ const PALETTES = {
 };
 
 /** Axis-aligned box used for both rendering and collision. */
+// photographed facade layers per architectural kind (see public/tex/facades/meta.json)
+const FACADE_FOR = {
+  glass: [8, 10, 5, 9, 5],
+  limestone: [1, 3, 3],
+  modern: [6, 7, 9, 3],
+  brick: [0, 2, 0],
+  brown: [4, 11, 2],
+  concrete: [7, 1, 6],
+};
+const PODIUM = ['#8a847b', '#9d968b', '#7b766f', '#a89f92', '#6e6c69', '#b3a894'];
+
 class Box {
   constructor(minX, minY, minZ, maxX, maxY, maxZ, kind = 'bld') {
     this.minX = minX; this.minY = minY; this.minZ = minZ;
@@ -289,6 +300,19 @@ export class City {
   }
 
   _style(kind, rng) {
+    const st = this._styleBase(kind, rng);
+    // most buildings use a photographed facade (layer index encoded as type 10 + layer)
+    const L = FACADE_FOR[kind];
+    const sd = st.style[3];
+    const r1 = (sd * 7919.13) % 1, r2 = (sd * 104729.7) % 1, r3 = (sd * 1299.71) % 1;
+    if (L && r1 < 0.88) {
+      st.style = [3.55 + r3 * 0.35, st.style[1], 10 + L[Math.floor(r2 * L.length)], sd];
+      st.color = PODIUM[Math.floor(r3 * PODIUM.length)];
+    }
+    return st;
+  }
+
+  _styleBase(kind, rng) {
     switch (kind) {
       case 'glass':
         return { color: pick(rng, PALETTES.glass), style: [3.9 + rng() * 0.4, 1.4 + rng() * 1.6, 1, rng()] };

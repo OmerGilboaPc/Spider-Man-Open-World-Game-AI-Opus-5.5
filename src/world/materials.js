@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { groundUniforms } from './facadeTextures.js';
 
 // Shared uniforms driven by the environment (time of day) system.
 export const worldUniforms = {
@@ -65,6 +66,7 @@ export function createRoadMaterial(pitch, half, streetHalf) {
   const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0.0 });
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uNight = worldUniforms.uNight;
+    Object.assign(shader.uniforms, groundUniforms);
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vRWPos;')
       .replace('#include <project_vertex>', '#include <project_vertex>\nvRWPos = (modelMatrix * vec4(transformed,1.0)).xyz;');
@@ -78,6 +80,16 @@ export function createRoadMaterial(pitch, half, streetHalf) {
         float rn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
           return mix(mix(rh(i),rh(i+vec2(1,0)),f.x), mix(rh(i+vec2(0,1)),rh(i+vec2(1,1)),f.x), f.y); }
         float roadWet = 0.0;
+        precision highp sampler2DArray;
+        uniform sampler2DArray uGndA;
+        uniform sampler2DArray uGndN;
+        uniform float uGndReady;
+        // two rotated, offset samples blended by noise hide the tile repeat
+        vec4 gndTex(sampler2DArray t, vec2 uv, float L, float k) {
+          vec2 uv2 = mat2(0.8, -0.6, 0.6, 0.8) * uv * 0.73 + vec2(0.37, 0.61);
+          vec4 a = texture(t, vec3(uv, L)), b = texture(t, vec3(uv2, L));
+          return mix(a, b, k);
+        }
         float roadRough = 0.88;
         float roadMetal = 0.0;
         float roadAO = 1.0;
@@ -103,6 +115,18 @@ export function createRoadMaterial(pitch, half, streetHalf) {
           // asphalt aggregate
           float n = rn(wp * 0.11) * 0.45 + rn(wp * 0.9) * 0.3 + rn(wp * 7.0) * 0.25 * near;
           vec3 col = vec3(0.085, 0.087, 0.092) * (0.72 + 0.6 * n);
+          if (uGndReady > 0.5) {
+            float kb = smoothstep(0.3, 0.7, rn(wp * 0.05 + 7.0));
+            vec4 aA = gndTex(uGndA, wp / 4.5, 0.0, kb);
+            vec4 aN = gndTex(uGndN, wp / 4.5, 0.0, kb);
+            // older patched asphalt in places
+            float old = smoothstep(0.58, 0.72, rn(wp * 0.025 + 2.0));
+            vec4 bA = gndTex(uGndA, wp / 5.5, 1.0, kb), bN = gndTex(uGndN, wp / 5.5, 1.0, kb);
+            col = mix(aA.rgb, bA.rgb, old) * (0.85 + 0.3 * rn(wp * 0.04));
+            vec2 tn = mix(aN.rg, bN.rg, old) * 2.0 - 1.0;
+            roadBump += tn * 0.9;
+            roadRough = mix(aN.b, bN.b, old) * 0.3 + 0.62;
+          }
           // repaired patches and trench cuts
           vec2 pc = floor(wp / vec2(7.0, 5.0));
           float pr = rh(pc + 3.1);
@@ -176,7 +200,7 @@ export function createRoadMaterial(pitch, half, streetHalf) {
           roadRough = mix(roadRough, 0.06, roadWet);
           // micro bump from the aggregate (near only)
           float b0 = rn(wp * 3.0), bx = rn(wp * 3.0 + vec2(0.05, 0.0)), bz = rn(wp * 3.0 + vec2(0.0, 0.05));
-          roadBump += vec2(b0 - bx, b0 - bz) * 3.0 * near * (1.0 - roadWet);
+          roadBump += vec2(b0 - bx, b0 - bz) * (uGndReady > 0.5 ? 0.6 : 3.0) * near * (1.0 - roadWet);
         }`
       )
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize((viewMatrix * vec4(normalize(vec3(roadBump.x, 1.0, roadBump.y)), 0.0)).xyz);')
@@ -184,7 +208,7 @@ export function createRoadMaterial(pitch, half, streetHalf) {
       .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = roadMetal;')
       .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= roadAO;\nreflectedLight.directDiffuse *= mix(1.0, roadAO, 0.5);');
   };
-  mat.customProgramCacheKey = () => 'road-v2';
+  mat.customProgramCacheKey = () => 'road-v3';
   return mat;
 }
 
@@ -193,6 +217,7 @@ export function createSidewalkMaterial(pitch, half, street, block) {
   const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 });
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uNight = worldUniforms.uNight;
+    Object.assign(shader.uniforms, groundUniforms);
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vSWP;\nvarying vec3 vSWN;')
       .replace('#include <project_vertex>', '#include <project_vertex>\nvec4 swp = vec4(transformed,1.0);\n#ifdef USE_INSTANCING\nswp = instanceMatrix*swp;\n#endif\nvSWP = (modelMatrix*swp).xyz;\nvSWN = normal;');
@@ -204,7 +229,19 @@ export function createSidewalkMaterial(pitch, half, street, block) {
         float sh(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
         float sn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
           return mix(mix(sh(i),sh(i+vec2(1,0)),f.x), mix(sh(i+vec2(0,1)),sh(i+vec2(1,1)),f.x), f.y); }
-        float swAO = 1.0;`)
+        float swAO = 1.0;
+        precision highp sampler2DArray;
+        uniform sampler2DArray uGndA;
+        uniform sampler2DArray uGndN;
+        uniform float uGndReady;
+        // two rotated, offset samples blended by noise hide the tile repeat
+        vec4 gndTex(sampler2DArray t, vec2 uv, float L, float k) {
+          vec2 uv2 = mat2(0.8, -0.6, 0.6, 0.8) * uv * 0.73 + vec2(0.37, 0.61);
+          vec4 a = texture(t, vec3(uv, L)), b = texture(t, vec3(uv2, L));
+          return mix(a, b, k);
+        }
+        vec2 swBump = vec2(0.0);
+        float swRough = 0.85;`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         {
           vec2 bq = mod(vSWP.xz + ${half.toFixed(1)} - ${(street / 2).toFixed(1)}, ${pitch.toFixed(1)});
@@ -217,6 +254,15 @@ export function createSidewalkMaterial(pitch, half, street, block) {
           vec2 sid = floor(sg), sf = fract(sg);
           vec2 saa = fwidth(sg) + 1e-3;
           float joint = 1.0 - smoothstep(0.0, 0.03 + saa.x, min(min(sf.x, 1.0 - sf.x), min(sf.y, 1.0 - sf.y)));
+          if (uGndReady > 0.5) {
+            // each slab samples the scanned concrete at its own offset so slabs differ
+            vec2 suv = vSWP.xz / 2.6 + vec2(sh(sid), sh(sid + 3.3)) * 3.0;
+            float kb = smoothstep(0.3, 0.7, sn(vSWP.xz * 0.06));
+            vec4 cA = gndTex(uGndA, suv, 2.0, kb), cN = gndTex(uGndN, suv, 2.0, kb);
+            col = cA.rgb * vec3(0.92, 0.93, 0.95) * 0.85;
+            swBump = cN.rg * 2.0 - 1.0;
+            swRough = 0.7 + 0.3 * cN.b;
+          }
           col *= 0.88 + 0.2 * sh(sid);
           col *= 0.86 + 0.28 * sn(vSWP.xz * 0.35);
           col *= 1.0 - joint * 0.35 * (1.0 - smoothstep(0.1, 0.4, saa.x));
@@ -232,9 +278,11 @@ export function createSidewalkMaterial(pitch, half, street, block) {
           swAO = mix(0.7, 1.0, smoothstep(5.2, 3.6, edge));
           diffuseColor.rgb = col;
         }`)
+      .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nif (vSWN.y > 0.5) normal = normalize((viewMatrix * vec4(normalize(vec3(swBump.x, 1.0, swBump.y)), 0.0)).xyz);')
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = swRough;')
       .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= swAO;');
   };
-  mat.customProgramCacheKey = () => 'sidewalk-v2';
+  mat.customProgramCacheKey = () => 'sidewalk-v3';
   return mat;
 }
 

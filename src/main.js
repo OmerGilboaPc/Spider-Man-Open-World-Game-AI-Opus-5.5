@@ -8,6 +8,7 @@ import { Audio } from './core/audio.js';
 import { Particles } from './core/fx.js';
 import { worldUniforms } from './world/materials.js';
 import { City, DISTRICTS } from './world/city.js';
+import { loadFacadeTextures, loadGroundTextures } from './world/facadeTextures.js';
 import { Environment } from './world/environment.js';
 import { Traffic } from './world/traffic.js';
 import { Pedestrians } from './world/pedestrians.js';
@@ -60,6 +61,13 @@ class Game {
     this.paused = false;
     this.mode = 'loading';
 
+    await setLoad(0.08, 'Loading facades…');
+    const lowTex = (localStorage.getItem('skyweaver-quality') || 'High') === 'Low';
+    try {
+      await Promise.all([loadFacadeTextures(this.renderer, lowTex ? 512 : 1024), loadGroundTextures(this.renderer, lowTex ? 512 : 1024)]);
+    } catch (e) {
+      console.warn('facade textures unavailable, using procedural facades', e);
+    }
     await setLoad(0.15, 'Raising New Harbor…');
     this.city = new City(this.scene);
     await setLoad(0.5, 'Painting the sky…');

@@ -1,0 +1,5 @@
+Facade, asphalt, concrete, gravel and paving materials:
+ambientCG (https://ambientcg.com) - licensed under CC0 1.0 Universal.
+Facades: Facade001, 005, 006, 013, 018A/B, 019A/B, 020A/B, 021A/B, 022A/B, 023A/B, 024A/B, 025A/B
+Ground/roof: Asphalt010, Asphalt019, Concrete036, Gravel022, Asphalt031, Concrete032, PavingStones081
+Textures were repacked (channel packing, resizing, exposure normalisation) for real-time use.
