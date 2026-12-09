@@ -145,7 +145,7 @@ void main() {
     vec3 bcol = mix(uHorizon * 0.42, uZenith * 0.5, 0.25);
     vec2 wg = vec2(az * 46.0 * 7.0, y * 340.0);
     float wl = step(0.72, sh2(floor(wg))) * step(0.25, fract(wg.x)) * step(0.3, fract(wg.y));
-    bcol += mix(vec3(1.0, 0.72, 0.42), vec3(0.8, 0.9, 1.0), sh2(floor(wg) + 3.0)) * wl * (0.04 + uNight * 0.9);
+    bcol += mix(vec3(1.0, 0.72, 0.42), vec3(0.8, 0.9, 1.0), sh2(floor(wg) + 3.0)) * wl * (0.03 + uNight * 0.22);
     col = mix(col, bcol, smoothstep(bh, bh - 0.004, y));
   }
   if (y < -0.03) col = mix(col, uHorizon * 0.18 + vec3(0.01), smoothstep(-0.03, -0.12, y));
@@ -376,7 +376,7 @@ export class Environment {
       if (this.envRT) this.envRT.dispose();
       this.envRT = rt;
       this.scene.environment = rt.texture;
-      this.scene.environmentIntensity = lerp(0.9, 0.55, night);
+      this.scene.environmentIntensity = lerp(0.9, 0.45, night);
     }
   }
 
