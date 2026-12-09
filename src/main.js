@@ -1,0 +1,417 @@
+import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { Input } from './core/input.js';
+import { Audio } from './core/audio.js';
+import { Particles } from './core/fx.js';
+import { worldUniforms } from './world/materials.js';
+import { City, DISTRICTS } from './world/city.js';
+import { Environment } from './world/environment.js';
+import { Traffic } from './world/traffic.js';
+import { Pedestrians } from './world/pedestrians.js';
+import { Ambient } from './world/ambient.js';
+import { Player } from './player/player.js';
+import { CameraRig } from './player/cameraRig.js';
+import { Combat } from './combat/combat.js';
+import { Activities } from './activities/activities.js';
+import { HUD } from './ui/hud.js';
+import { clamp } from './core/utils.js';
+
+const QUALITY = {
+  High: { pr: 1.5, shadow: 2048, bloom: true, shadows: true },
+  Medium: { pr: 1, shadow: 1024, bloom: true, shadows: true },
+  Low: { pr: 0.75, shadow: 512, bloom: false, shadows: false },
+};
+const nextFrame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+
+class Game {
+  async init() {
+    const setLoad = async (f, text) => {
+      document.getElementById('load-fill').style.width = `${f * 100}%`;
+      document.getElementById('load-text').textContent = text;
+      await nextFrame();
+    };
+    await setLoad(0.05, 'Starting renderer…');
+    const canvas = document.getElementById('game');
+    this.canvas = canvas;
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+    this.renderer.setSize(innerWidth, innerHeight);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 0.8;
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.25, 9000);
+
+    this.input = new Input(canvas);
+    this.audio = new Audio();
+    this.counters = { swings: 0, swingJumps: 0, zips: 0, launches: 0, dives: 0, wallruns: 0 };
+    this.timeScale = 1;
+    this.hitstopT = 0;
+    this.slowmoT = 0;
+    this.slowmoScale = 1;
+    this.styleXP = 0;
+    this.styleT = 0;
+    this.paused = false;
+    this.mode = 'loading';
+
+    await setLoad(0.15, 'Raising New Harbor…');
+    this.city = new City(this.scene);
+    await setLoad(0.5, 'Painting the sky…');
+    this.env = new Environment(this.scene, this.renderer);
+    this.fx = new Particles(this.scene);
+
+    // start on a rooftop with a view of Aurora Tower
+    const ap = this.city.auroraPos;
+    let start = null, bestD = 1e9;
+    for (const b of this.city.buildings) {
+      if (b.district !== 3 || b.landmark || b.h < 45 || b.h > 110) continue;
+      const d = Math.abs(Math.hypot(b.cx - ap.x, b.cz - ap.z) - 260);
+      if (d < bestD) {
+        bestD = d;
+        start = b;
+      }
+    }
+    const sp = start ? new THREE.Vector3(start.cx, start.h + 0.5, start.cz) : new THREE.Vector3(0, 60, 0);
+    sp.y = this.city.groundHeight(sp.x, sp.z, sp.y + 30);
+    this.startPos = sp;
+
+    await setLoad(0.62, 'Suiting up…');
+    this.player = new Player(this, sp);
+    this.cam = new CameraRig(this.camera, this.city);
+    const toTower = new THREE.Vector3().subVectors(ap, sp);
+    this.player.yaw = Math.atan2(toTower.x, toTower.z);
+    this.cam.snapBehind(this.player.yaw);
+    this.player.state = 'ground';
+
+    await setLoad(0.72, 'Filling the streets…');
+    this.combat = new Combat(this);
+    this.traffic = new Traffic(this);
+    this.peds = new Pedestrians(this);
+    this.ambient = new Ambient(this);
+    await setLoad(0.85, 'Wiring up the city…');
+    this.hud = new HUD(this);
+    this.activities = new Activities(this);
+    this._applyLevel(this.activities.save.level, true);
+    this._applySettings();
+
+    // scan pulse effect
+    this.scanRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.96, 1, 96),
+      new THREE.MeshBasicMaterial({ color: 0x38f5e2, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false })
+    );
+    this.scanRing.rotation.x = -Math.PI / 2;
+    this.scene.add(this.scanRing);
+    this.scanT = 10;
+
+    // post-processing
+    this.quality = localStorage.getItem('skyweaver-quality') || 'High';
+    this._setupComposer();
+    this.setQuality(this.quality);
+
+    await setLoad(0.95, 'Compiling shaders…');
+    this.renderer.compile(this.scene, this.camera);
+    await setLoad(1, 'Ready');
+
+    window.addEventListener('resize', () => this._resize());
+    this.input.onDeviceChange = () => this._updateStartText();
+    this.input.onFirstGesture = () => {
+      if (this.audio.ctx && this.audio.ctx.state === 'suspended') this.audio.ctx.resume();
+    };
+    document.getElementById('loading').style.display = 'none';
+    document.getElementById('title').style.display = 'flex';
+    document.getElementById('title').addEventListener('click', () => this.startGame());
+    this._updateStartText();
+    this.mode = 'title';
+    this.titleT = 0;
+    this.last = performance.now();
+    this.renderer.setAnimationLoop(() => this.frame());
+  }
+
+  _updateStartText() {
+    const el = document.getElementById('start-text');
+    if (!el) return;
+    el.innerHTML = this.input.device === 'keyboard' ? 'Click or press <b>SPACE</b> to begin' : `Press ${this.input.glyph('jump')} to begin`;
+  }
+
+  _setupComposer() {
+    const size = new THREE.Vector2(innerWidth, innerHeight);
+    const rt = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: 4 });
+    this.composer = new EffectComposer(this.renderer, rt);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.45, 0.4, 1.05);
+    this.composer.addPass(this.bloom);
+    this.composer.addPass(new OutputPass());
+  }
+
+  setQuality(q) {
+    this.quality = q;
+    const Q = QUALITY[q];
+    localStorage.setItem('skyweaver-quality', q);
+    const pr = Math.min(window.devicePixelRatio || 1, Q.pr);
+    this.renderer.setPixelRatio(pr);
+    this.composer.setPixelRatio(pr);
+    this.bloom.enabled = Q.bloom;
+    this.renderer.shadowMap.enabled = Q.shadows;
+    this.env.sun.castShadow = Q.shadows;
+    if (this.env.sun.shadow.mapSize.x !== Q.shadow) {
+      this.env.sun.shadow.mapSize.set(Q.shadow, Q.shadow);
+      this.env.sun.shadow.map?.dispose();
+      this.env.sun.shadow.map = null;
+    }
+    this.scene.traverse((o) => {
+      if (o.material) o.material.needsUpdate = true;
+    });
+    this._resize();
+  }
+  cycleQuality() {
+    const order = ['High', 'Medium', 'Low'];
+    this.setQuality(order[(order.indexOf(this.quality) + 1) % order.length]);
+  }
+
+  _resize() {
+    this.camera.aspect = innerWidth / innerHeight;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(innerWidth, innerHeight);
+    this.composer.setSize(innerWidth, innerHeight);
+  }
+
+  _applySettings() {
+    const st = this.activities.save.settings || {};
+    if (st.invertY !== undefined) this.input.invertY = st.invertY;
+    if (st.sensitivity) this.input.sensitivity = st.sensitivity;
+    if (st.music !== undefined) this.audio.musicOn = st.music;
+  }
+  _saveSettings() {
+    this.activities.save.settings = { invertY: this.input.invertY, sensitivity: this.input.sensitivity, music: this.audio.musicOn };
+    this.activities.persist();
+  }
+
+  startGame() {
+    if (this.mode !== 'title') return;
+    this.audio.init();
+    this.mode = 'play';
+    document.getElementById('title').style.display = 'none';
+    this.hud.show(true);
+    this.input.wantPointerLock = true;
+    if (this.input.device === 'keyboard') this.canvas.requestPointerLock?.();
+    this.player.pos.copy(this.startPos);
+    this.cam.snapBehind(this.player.yaw);
+    this.cam.smoothTarget.copy(this.player.pos);
+    this.hud.banner('NEW HARBOR', 'Your city. Your night. Swing.', 'info');
+  }
+
+  // ------------------------------------------------------------- game hooks
+  tryInteract() {
+    return this.activities.tryInteract();
+  }
+  hitstop(t) {
+    this.hitstopT = Math.max(this.hitstopT, t);
+  }
+  setSlowmo(scale, dur) {
+    this.slowmoScale = scale;
+    this.slowmoT = dur;
+  }
+  onStyle(name, xp) {
+    this.hud.style(name, xp);
+    this.styleXP += xp;
+    if (name.startsWith('Perfect')) this.player.focus = Math.min(3, this.player.focus + 0.1);
+  }
+  onCombatHit() {}
+  onEnemyDown(e, kind) {
+    this.styleXP += kind === 'finisher' ? 25 : 10;
+  }
+  onHeroLanding(pos, impact) {
+    if (impact > 30) {
+      const n = this.peds.react(pos, 18, 'cheer');
+      if (n > 0) {
+        this.audio.cheer();
+        if (Math.random() < 0.5) {
+          const lines = ["It's Skyweaver!", 'Whoa, did you see that?!', 'Skyweaver! Over here!', 'Best. Day. Ever.', 'Get a picture!', 'New Harbor loves you!'];
+          this.hud.toast(`“${lines[Math.floor(Math.random() * lines.length)]}”`);
+        }
+      }
+    }
+  }
+  onHeroDown() {
+    this.hud.banner('DOWN BUT NOT OUT', 'Regrouping…', 'fail');
+    this.hud.fade(1.4);
+    setTimeout(() => {
+      this.player.hp = this.player.maxHp;
+      this.player.action = null;
+      this.player.respawnT = 0.01;
+      if (this.activities.crime) this.activities._endCrime(false);
+    }, 900);
+  }
+  onLevelUp(level) {
+    this._applyLevel(level);
+    this.audio.levelUp();
+    this.input.rumble(0.5, 0.8, 300);
+  }
+  _applyLevel(level, silent = false) {
+    const p = this.player;
+    const prevZips = p.stats.zipCharges;
+    p.maxHp = 100 + (level - 1) * 8;
+    p.stats.swingSpeed = Math.min(1.25, 1 + (level - 1) * 0.025);
+    p.stats.damage = 1 + (level - 1) * 0.06;
+    p.stats.zipCharges = 3 + (level >= 4 ? 1 : 0) + (level >= 8 ? 1 : 0);
+    p.hp = p.maxHp;
+    if (!silent) {
+      let perks = `+8 Health · +2.5% Swing Speed · +6% Damage`;
+      if (p.stats.zipCharges > prevZips) perks += ' · +1 Web Zip charge';
+      this.hud.levelUp(level, perks);
+    }
+  }
+  pulseScan(pos, color) {
+    this.scanRing.position.set(pos.x, pos.y + 2, pos.z);
+    this.scanRing.material.color.setHex(color);
+    this.scanT = 0;
+  }
+  fastTravel(x, z) {
+    this.hud.fade(1.0);
+    setTimeout(() => {
+      const gy = this.city.groundHeight(x, z, 2000);
+      this.player.pos.set(x + 4, gy + 0.2, z + 4);
+      this.player.vel.set(0, 0, 0);
+      this.player.setState('air');
+      this.cam.smoothTarget.copy(this.player.pos);
+    }, 450);
+  }
+  togglePause(open) {
+    this.paused = open;
+    this.hud.openPause(open);
+    this.env.timeFrozenByPause = open;
+    if (!open) this._saveSettings();
+    if (open && document.pointerLockElement) document.exitPointerLock();
+  }
+  cycleTime() {
+    const stops = [7, 12, 17.6, 19.4, 22, 2];
+    const h = this.env.hours;
+    const next = stops.find((s) => s > h + 0.1) ?? stops[0];
+    this.env.setHour(next);
+  }
+
+  // ------------------------------------------------------------- frame
+  frame() {
+    const now = performance.now();
+    let dt = (now - this.last) / 1000;
+    this.last = now;
+    dt = Math.min(dt, 1 / 20);
+    const input = this.input;
+    input.update();
+
+    if (this.mode === 'title') {
+      this.titleT += dt;
+      if (input.pressed('jump') || input.pressed('pause')) this.startGame();
+      const ap = this.city.auroraPos;
+      const a = this.titleT * 0.04 + 0.6;
+      this.camera.position.set(ap.x + Math.cos(a) * 420, 170 + Math.sin(this.titleT * 0.1) * 20, ap.z + Math.sin(a) * 420);
+      this.camera.lookAt(ap.x, 160, ap.z);
+      this.camera.fov = 60;
+      this.camera.updateProjectionMatrix();
+      this._worldUpdate(dt, false);
+      this.composer.render();
+      return;
+    }
+    if (this.mode !== 'play') return;
+
+    // menus
+    if (input.pressed('pause') && !this.hud.mapOpen) this.togglePause(!this.paused);
+    if (input.pressed('map') && !this.paused) {
+      this.hud.openMap(!this.hud.mapOpen);
+      this.audio.ui();
+    }
+    if (this.paused) {
+      this.hud.updatePause(input);
+      this.audio.update(dt, { paused: true });
+      this.composer.render();
+      return;
+    }
+    if (this.hud.mapOpen) {
+      if (input.pressed('dodge')) this.hud.openMap(false);
+      else this.hud.updateMap(dt, input);
+      this.audio.update(dt, { paused: true });
+      return;
+    }
+
+    // time scaling: hit-stop and slow motion
+    let ts = 1;
+    if (this.hitstopT > 0) {
+      this.hitstopT -= dt;
+      ts = 0.06;
+    } else if (this.slowmoT > 0) {
+      this.slowmoT -= dt;
+      ts = this.slowmoScale + (1 - this.slowmoScale) * clamp(1 - this.slowmoT / 0.3, 0, 1) * (this.slowmoT < 0.3 ? 1 : 0);
+    }
+    const gdt = dt * ts;
+
+    if (input.pressed('photo')) this.activities.tryPhoto();
+    if (input.pressed('scan') && !input.held('finisherL')) this.cam.recenter = true;
+
+    this.player.update(gdt);
+    this.combat.update(gdt);
+    this.activities.update(gdt);
+    this._worldUpdate(gdt, true);
+    this.cam.update(Math.max(gdt, dt * 0.35), this.player, input);
+    this.hud.update(dt);
+
+    // style xp trickle
+    this.styleT += dt;
+    if (this.styleT > 6 && this.styleXP >= 10) {
+      this.activities.addXP(Math.round(this.styleXP), 'Style');
+      this.styleXP = 0;
+      this.styleT = 0;
+    }
+
+    // scan ring
+    if (this.scanT < 3) {
+      this.scanT += dt;
+      const r = this.scanT * 450;
+      this.scanRing.scale.set(r, r, r);
+      this.scanRing.material.opacity = (1 - this.scanT / 3) * 0.8;
+    } else this.scanRing.material.opacity = 0;
+
+    this.audio.update(dt, {
+      speed: this.player.state === 'ground' ? 0 : this.player.speed,
+      siren: this.activities.crime && !this.activities.crime.done ? clamp(1 - this.activities.crime.pos.distanceTo(this.player.pos) / 500, 0, 1) : 0,
+      combat: this.player.inCombat ? 0.9 : 0,
+    });
+
+    this.composer.render();
+    if (this.wantPhoto) {
+      const cb = this.wantPhoto;
+      this.wantPhoto = null;
+      let url = '';
+      try {
+        url = this.renderer.domElement.toDataURL('image/jpeg', 0.8);
+      } catch (e) {
+        url = '';
+      }
+      cb(url);
+    }
+  }
+
+  _worldUpdate(dt, playing) {
+    worldUniforms.uTime.value += dt;
+    this.bloom.strength = 0.12 + 0.45 * worldUniforms.uNight.value;
+    this.bloom.threshold = 1.1 - 0.25 * worldUniforms.uNight.value;
+    const focus = playing ? this.player.pos : this.city.auroraPos;
+    if (!this.paused) this.env.update(dt, focus);
+    this.city.update(dt, worldUniforms.uTime.value, this.env.hours);
+    this.city.setNight(worldUniforms.uNight.value);
+    this.traffic.update(dt);
+    this.peds.update(dt);
+    this.ambient.update(dt);
+    this.fx.update(dt, this.renderer.domElement.height);
+  }
+}
+
+const game = new Game();
+window.__game = game;
+game.init().catch((e) => {
+  console.error(e);
+  document.getElementById('load-text').textContent = `Error: ${e.message}`;
+});
+void DISTRICTS;
