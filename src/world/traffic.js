@@ -16,26 +16,29 @@ export class Traffic {
     this.cars = [];
     this.lightT = 0;
 
-    const body = new THREE.BoxGeometry(1.9, 0.8, 4.4);
-    body.translate(0, 0.62, 0);
-    const hood = new THREE.BoxGeometry(1.86, 0.2, 1.2);
-    hood.translate(0, 1.0, 1.4);
-    this.bodyMesh = new THREE.InstancedMesh(mergeGeos([body, hood]), new THREE.MeshStandardMaterial({ roughness: 0.3, metalness: 0.6 }), count);
-    const cabin = new THREE.BoxGeometry(1.7, 0.62, 2.2);
-    cabin.translate(0, 1.33, -0.25);
-    this.cabinMesh = new THREE.InstancedMesh(cabin, new THREE.MeshStandardMaterial({ color: 0x15191e, roughness: 0.1, metalness: 0.8 }), count);
-    const wheelGeo = [];
-    for (const [x, z] of [[-0.88, 1.35], [0.88, 1.35], [-0.88, -1.35], [0.88, -1.35]]) {
-      const w = new THREE.CylinderGeometry(0.36, 0.36, 0.26, 10);
-      w.rotateZ(Math.PI / 2);
-      w.translate(x, 0.36, z);
-      wheelGeo.push(w);
-    }
-    this.wheelMesh = new THREE.InstancedMesh(mergeGeos(wheelGeo), new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.9 }), count);
-    const hl = [new THREE.BoxGeometry(0.4, 0.16, 0.05).translate(-0.62, 0.78, 2.21), new THREE.BoxGeometry(0.4, 0.16, 0.05).translate(0.62, 0.78, 2.21)];
-    this.headMesh = new THREE.InstancedMesh(mergeGeos(hl), createNightGlowMaterial(0xfff4dd, 0.3, 6), count);
-    const tl = [new THREE.BoxGeometry(0.36, 0.14, 0.05).translate(-0.66, 0.8, -2.21), new THREE.BoxGeometry(0.36, 0.14, 0.05).translate(0.66, 0.8, -2.21)];
-    this.tailMesh = new THREE.InstancedMesh(mergeGeos(tl), createNightGlowMaterial(0xff1a0a, 0.6, 4), count);
+    const G = carGeometries();
+    const paint = new THREE.MeshPhysicalMaterial({ roughness: 0.38, metalness: 0.35, clearcoat: 1, clearcoatRoughness: 0.08 });
+    paint.onBeforeCompile = (sh) => {
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vCarP;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvCarP = position;');
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vCarP;')
+        .replace('#include <color_fragment>', `#include <color_fragment>
+          // black plastic bumpers / rockers, grille, door shut lines
+          float trim = 1.0 - step(0.47, vCarP.y);
+          float grille = step(2.05, vCarP.z) * step(0.5, vCarP.y) * step(vCarP.y, 0.68) * step(abs(vCarP.x), 0.5);
+          float shut = (1.0 - smoothstep(0.0, 0.012, abs(vCarP.z - 0.15))) + (1.0 - smoothstep(0.0, 0.012, abs(vCarP.z + 0.95)));
+          shut *= step(0.5, vCarP.y) * step(vCarP.y, 0.97) * step(0.8, abs(vCarP.x));
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.025), clamp(trim + grille, 0.0, 1.0));
+          diffuseColor.rgb *= 1.0 - 0.6 * shut;`)
+        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.7, 1.0 - step(0.47, vCarP.y));')
+        .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.clearcoat *= step(0.47, vCarP.y);');
+    };
+    paint.customProgramCacheKey = () => 'car-paint-v1';
+    this.bodyMesh = new THREE.InstancedMesh(G.body, paint, count);
+    this.cabinMesh = new THREE.InstancedMesh(G.glass, new THREE.MeshStandardMaterial({ color: 0x0b0e12, roughness: 0.04, metalness: 0.9 }), count);
+    this.wheelMesh = new THREE.InstancedMesh(G.wheels, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.5 }), count);
+    this.headMesh = new THREE.InstancedMesh(G.head, createNightGlowMaterial(0xfff4dd, 0.3, 6), count);
+    this.tailMesh = new THREE.InstancedMesh(G.tail, createNightGlowMaterial(0xff1a0a, 0.6, 4), count);
     for (const m of [this.bodyMesh, this.cabinMesh, this.wheelMesh, this.headMesh, this.tailMesh]) {
       m.frustumCulled = false;
       m.castShadow = m === this.bodyMesh || m === this.cabinMesh;
@@ -178,4 +181,66 @@ export class Traffic {
     c.special = false;
     this._respawn(c);
   }
+}
+
+let _carGeo = null;
+/** Sedan built from an extruded side profile: wheel arches, raked glass, rounded edges. */
+function carGeometries() {
+  if (_carGeo) return _carGeo;
+  const sh = new THREE.Shape();
+  sh.moveTo(-2.22, 0.32);
+  sh.lineTo(-2.27, 0.48);
+  sh.lineTo(-2.26, 0.76);
+  sh.lineTo(-2.14, 0.95);
+  sh.lineTo(-1.55, 1.0);
+  sh.lineTo(-0.95, 1.38);
+  sh.lineTo(0.35, 1.4);
+  sh.lineTo(1.0, 1.0);
+  sh.lineTo(2.12, 0.86);
+  sh.lineTo(2.26, 0.7);
+  sh.lineTo(2.27, 0.48);
+  sh.lineTo(2.2, 0.32);
+  sh.lineTo(1.82, 0.32);
+  sh.absarc(1.4, 0.34, 0.42, 0, Math.PI, false);
+  sh.lineTo(-0.98, 0.32);
+  sh.absarc(-1.4, 0.34, 0.42, 0, Math.PI, false);
+  sh.lineTo(-2.22, 0.32);
+  const halfW = 0.86, bt = 0.08;
+  const body = new THREE.ExtrudeGeometry(sh, { depth: halfW * 2 - bt * 2, bevelEnabled: true, bevelThickness: bt, bevelSize: 0.05, bevelSegments: 3, curveSegments: 10 });
+  body.translate(0, 0, -(halfW - bt));
+  body.rotateY(-Math.PI / 2);
+  body.computeVertexNormals();
+  const gs = new THREE.Shape();
+  gs.moveTo(-1.719, 0.97);
+  gs.lineTo(-1.07, 1.38);
+  gs.lineTo(0.506, 1.38);
+  gs.lineTo(1.173, 0.97);
+  gs.lineTo(-1.719, 0.97);
+  const glass = new THREE.ExtrudeGeometry(gs, { depth: halfW * 2 + 0.02, bevelEnabled: false });
+  glass.translate(0, 0, -(halfW + 0.01));
+  glass.rotateY(-Math.PI / 2);
+  // wheels: tyre + alloy face, vertex-coloured
+  const parts = [];
+  const colorize = (g, c) => {
+    const n = g.attributes.position.count, a = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) a.set(c, i * 3);
+    g.setAttribute('color', new THREE.BufferAttribute(a, 3));
+    return g.index ? g.toNonIndexed() : g;
+  };
+  for (const [x, z] of [[-0.8, 1.4], [0.8, 1.4], [-0.8, -1.4], [0.8, -1.4]]) {
+    const t = new THREE.CylinderGeometry(0.34, 0.34, 0.24, 16);
+    t.rotateZ(Math.PI / 2);
+    t.translate(x, 0.34, z);
+    parts.push(colorize(t, [0.03, 0.03, 0.03]));
+    const r = new THREE.CylinderGeometry(0.21, 0.21, 0.02, 12);
+    r.rotateZ(Math.PI / 2);
+    r.translate(x + Math.sign(x) * 0.121, 0.34, z);
+    parts.push(colorize(r, [0.55, 0.56, 0.58]));
+  }
+  const wheels = mergeGeos(parts);
+  const lamp = (x, y, z, w, h) => new THREE.BoxGeometry(w, h, 0.06).translate(x, y, z);
+  const head = mergeGeos([lamp(-0.6, 0.76, 2.24, 0.44, 0.13), lamp(0.6, 0.76, 2.24, 0.44, 0.13)]);
+  const tail = mergeGeos([lamp(-0.64, 0.84, -2.25, 0.4, 0.12), lamp(0.64, 0.84, -2.25, 0.4, 0.12)]);
+  _carGeo = { body, glass, wheels, head, tail };
+  return _carGeo;
 }

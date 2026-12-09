@@ -54,6 +54,7 @@ float gRough = 0.9;
 float gMetal = 0.0;
 vec3 gEmis = vec3(0.0);
 float gAO = 1.0;
+float gSpecOcc = 1.0;
 
 float bh21(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 float bn2(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -148,16 +149,36 @@ void bldShade(inout vec3 albedo) {
   if (N.y > 0.5) {
     vec2 rp = vWPos.xz;
     float rtype = fract(seed * 5.31);
-    vec3 rc = rtype < 0.4 ? vec3(0.21, 0.21, 0.22) : rtype < 0.65 ? vec3(0.3, 0.28, 0.25) : rtype < 0.85 ? vec3(0.15, 0.155, 0.165) : vec3(0.36, 0.36, 0.37);
-    vec2 sg = fract(rp / vec2(3.0, 1.1));
-    float seam = (1.0 - band(sg.x, 0.02, 0.98, 0.01)) * 0.5 + (1.0 - band(sg.y, 0.03, 0.97, 0.01)) * 0.25;
+    vec3 rc = rtype < 0.4 ? vec3(0.12, 0.12, 0.125) : rtype < 0.65 ? vec3(0.22, 0.205, 0.185) : rtype < 0.85 ? vec3(0.085, 0.085, 0.09) : vec3(0.34, 0.345, 0.35);
+    vec2 rctr = vWPos.xz - vLocal.xz * vBScale.xz;
+    vec2 rq = vWPos.xz - rctr;
+    bool swapR = fract(seed * 17.3) < 0.5;
+    vec2 rs = swapR ? rq.yx : rq;
+    // membrane sheets with lapped seams
+    float sheetW = 1.5 + 1.5 * step(0.5, fract(seed * 7.7));
+    float sh = fract(rs.x / sheetW);
+    float lap = 1.0 - band(sh, 0.0, 0.97, fwidth(rs.x / sheetW) + 0.005);
+    float sheetId = floor(rs.x / sheetW);
     float gravel = bn2(rp * 6.0) * 0.5 + bn2(rp * 23.0) * 0.5;
-    rc *= 0.78 + 0.22 * gravel;
-    rc *= 1.0 - seam * 0.18;
+    float ballast = step(0.4, rtype) * step(rtype, 0.65);
+    rc *= mix(0.92 + 0.12 * bh21(vec2(sheetId, seed)), 0.7 + 0.45 * gravel, ballast);
+    rc = mix(rc, rc * 1.12 + 0.008, lap * (1.0 - ballast) * (1.0 - smoothstep(0.02, 0.08, fwidth(rs.x / sheetW))));
+    // ponding stains and dirt toward drains
+    float pond = smoothstep(0.55, 0.75, bfbm(rp * 0.09 + seed * 3.0));
+    rc *= 1.0 - pond * 0.35;
     float stain = smoothstep(0.45, 0.8, bfbm(rp * 0.12 + seed * 7.0));
-    rc = mix(rc, rc * vec3(0.62, 0.6, 0.56), stain * 0.7);
-    float patchy = step(0.72, bh21(floor(rp / 4.0) + seed));
-    rc = mix(rc, rc * 1.18, patchy * 0.5);
+    rc = mix(rc, rc * vec3(0.7, 0.66, 0.6), stain * 0.6);
+    // roof drains on a grid
+    vec2 dc = (fract(rq / 12.0 + 0.5) - 0.5) * 12.0;
+    float dr = length(dc);
+    rc = mix(rc, vec3(0.03), 1.0 - smoothstep(0.16, 0.2, dr));
+    rc = mix(rc, rc * 0.55, (1.0 - smoothstep(0.2, 1.4, dr)) * 0.5);
+    // concrete walkway pads
+    float padLine = step(abs(rs.y - (fract(seed * 5.1) - 0.5) * 8.0), 0.35);
+    vec2 pf = fract(vec2(rs.x / 0.75, 0.5));
+    float pad = padLine * band(pf.x, 0.06, 0.94, fwidth(rs.x / 0.75) + 0.01);
+    rc = mix(rc, vec3(0.42, 0.41, 0.39) * (0.85 + 0.2 * gravel), pad * step(0.3, fract(seed * 2.9)));
+    gRough = 0.92;
     // helipad on tall towers
     vec2 ctr = vWPos.xz - vLocal.xz * vBScale.xz;
     vec2 q = vWPos.xz - ctr;
@@ -178,7 +199,7 @@ void bldShade(inout vec3 albedo) {
       gAO = 1.0;
     }
     albedo = rc;
-    gRough = 0.92;
+    gRough = mix(0.92, 0.45, pond * (1.0 - ballast));
     return;
   }
   if (N.y < -0.5) {
@@ -420,6 +441,13 @@ void bldShade(inout vec3 albedo) {
     col = mix(col, glassAlb, gm);
     col = mix(col, frameC, glass * mull);
     glassMask = gm;
+    {
+      // street-canyon reflection occlusion: low floors mirror the buildings opposite, not the sky
+      vec3 Rw = reflect(V, normalize(wN));
+      float e0 = clamp((55.0 - vWPos.y) / 70.0, 0.0, 0.7);
+      float skyVis = smoothstep(e0 - 0.08, e0 + 0.2, Rw.y);
+      gSpecOcc = mix(1.0, mix(0.18, 1.0, skyVis), gm);
+    }
     glassCol = interior;
     // curtain wall panels are slightly out of plane: breaks up reflections
     if (tinted > 0.5) {
@@ -458,7 +486,7 @@ void bldShade(inout vec3 albedo) {
   }
 
   // ambient occlusion: contact with the ground / lower roof, and under cornices
-  gAO = vBScale.y < 2.5 ? 1.0 : mix(0.42, 1.0, smoothstep(0.0, 4.5, yIn));
+  gAO = (vBScale.y < 2.5 || min(vBScale.x, vBScale.z) < 1.0) ? 1.0 : mix(0.42, 1.0, smoothstep(0.0, 4.5, yIn));
   if (yTop < 1.4 && vBScale.y > 6.0) gAO *= mix(0.7, 1.0, smoothstep(0.7, 1.4, yTop));
   albedo = col;
   gNw = wN;
@@ -483,7 +511,7 @@ export function createBuildingMaterial() {
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += gEmis;')
       .replace(
         '#include <aomap_fragment>',
-        '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= gAO;\nreflectedLight.indirectSpecular *= mix(1.0, gAO, 0.6);\nreflectedLight.directDiffuse *= mix(1.0, gAO, 0.35);'
+        '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= gAO;\nreflectedLight.indirectSpecular *= mix(1.0, gAO, 0.6) * gSpecOcc;\nreflectedLight.directDiffuse *= mix(1.0, gAO, 0.35);'
       );
   };
   mat.customProgramCacheKey = () => 'building-v2';

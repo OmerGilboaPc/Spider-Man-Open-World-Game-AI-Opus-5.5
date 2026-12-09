@@ -5,17 +5,18 @@ import { clamp, lerp, smoothstep } from '../core/utils.js';
 // Art-directed time-of-day palette.
 // [hour, zenith, horizon, sunColor, sunI, hemiSky, hemiGround, hemiI, exposure, cloudLit, cloudShade, fogMul, interior]
 const _fogTmp = new THREE.Color();
+const _lx = new THREE.Vector3(), _ly = new THREE.Vector3(), _sf = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0);
 const KEYS = [
   [0.0, '#02050f', '#1b1d36', '#7f9cff', 0.28, '#24345e', '#0c0d14', 0.5, 1.15, '#262c4a', '#0b0e1c', 1.0, 0.0],
   [4.6, '#040919', '#20253f', '#7f9cff', 0.25, '#24345e', '#0c0d14', 0.5, 1.15, '#2a2f4e', '#0c0f1e', 1.0, 0.0],
-  [5.7, '#1c2b58', '#d98466', '#ff9468', 0.5, '#5d6c9c', '#3a3134', 0.45, 1.0, '#f09a7c', '#4a3d5c', 1.25, 0.05],
-  [7.0, '#3a6bb4', '#f1c7a0', '#ffcf9c', 1.6, '#8daedb', '#5b524a', 0.5, 0.85, '#fff0df', '#8a8ea8', 1.2, 0.18],
-  [9.5, '#2c6ac2', '#b7d3ee', '#fff0dc', 2.3, '#9cc0ea', '#625c55', 0.55, 0.78, '#ffffff', '#a4adc0', 0.95, 0.3],
-  [12.0, '#2864bf', '#b2d0ee', '#fff6ea', 2.5, '#a0c4ee', '#66605a', 0.55, 0.74, '#ffffff', '#a8b2c4', 0.9, 0.32],
-  [15.5, '#2b63ba', '#b9d2eb', '#ffeed8', 2.3, '#9ebfe6', '#655c54', 0.55, 0.76, '#fffaf0', '#a3a9bc', 0.95, 0.3],
-  [17.4, '#2c5eb0', '#e9c9a6', '#ffb466', 2.3, '#8fa8d4', '#5f4d42', 0.52, 0.8, '#ffd7a8', '#7c7290', 0.7, 0.24],
-  [18.7, '#24428a', '#f79a62', '#ff7c3c', 1.5, '#6f78ae', '#4a3838', 0.46, 0.92, '#ff9d6a', '#5a4466', 0.85, 0.14],
-  [19.6, '#141e48', '#a85a78', '#ff6a4a', 0.35, '#464c86', '#2a2430', 0.44, 1.05, '#c46c7c', '#2e2a48', 1.15, 0.05],
+  [5.7, '#1c2b58', '#d98466', '#ff9468', 0.5, '#5d6c9c', '#3a3134', 0.45, 1.0, '#f09a7c', '#4a3d5c', 1.25, 0.02],
+  [7.0, '#3a6bb4', '#f1c7a0', '#ffcf9c', 1.6, '#8daedb', '#5b524a', 0.5, 0.85, '#fff0df', '#8a8ea8', 1.2, 0.072],
+  [9.5, '#2c6ac2', '#b7d3ee', '#fff0dc', 2.3, '#9cc0ea', '#625c55', 0.55, 0.78, '#ffffff', '#a4adc0', 0.95, 0.12],
+  [12.0, '#2864bf', '#b2d0ee', '#fff6ea', 2.5, '#a0c4ee', '#66605a', 0.55, 0.74, '#ffffff', '#a8b2c4', 0.9, 0.128],
+  [15.5, '#2b63ba', '#b9d2eb', '#ffeed8', 2.3, '#9ebfe6', '#655c54', 0.55, 0.76, '#fffaf0', '#a3a9bc', 0.95, 0.12],
+  [17.4, '#2c5eb0', '#e9c9a6', '#ffb466', 2.3, '#8fa8d4', '#5f4d42', 0.52, 0.8, '#ffd7a8', '#7c7290', 0.7, 0.096],
+  [18.7, '#24428a', '#f79a62', '#ff7c3c', 1.5, '#6f78ae', '#4a3838', 0.46, 0.92, '#ff9d6a', '#5a4466', 0.85, 0.056],
+  [19.6, '#141e48', '#a85a78', '#ff6a4a', 0.35, '#464c86', '#2a2430', 0.44, 1.05, '#c46c7c', '#2e2a48', 1.15, 0.02],
   [20.6, '#060c25', '#2e3160', '#8fa6ff', 0.28, '#2b3866', '#121320', 0.48, 1.12, '#3a3a66', '#141834', 1.05, 0.0],
   [24.0, '#02050f', '#1b1d36', '#7f9cff', 0.28, '#24345e', '#0c0d14', 0.5, 1.15, '#262c4a', '#0b0e1c', 1.0, 0.0],
 ];
@@ -191,7 +192,7 @@ export class Environment {
     this.sun.castShadow = true;
     this.setShadowExtent(150);
     this.sun.shadow.camera.near = 1;
-    this.sun.shadow.camera.far = 1500;
+    this.sun.shadow.camera.far = 2600;
     this.sun.shadow.mapSize.set(2048, 2048);
     this.sun.shadow.bias = -0.0003;
     this.sun.shadow.normalBias = 0.5;
@@ -323,7 +324,7 @@ export class Environment {
     this._lastEnvHour = -10;
   }
 
-  update(dt, focus) {
+  update(dt, focus, shadowFocus = focus) {
     if (!this.paused) this.hours = (this.hours + dt * this.daySpeed) % 24;
     const h = this.hours;
     // sun path: rises ~6, sets ~19.5
@@ -340,8 +341,17 @@ export class Environment {
     this.moonDir.set(-this.sunDir.x * 0.8 + 0.2, Math.max(0.42, -this.sunDir.y), -this.sunDir.z * 0.8 - 0.3).normalize();
     const lightDir = this.sunDir.y > -0.02 ? this.sunDir : this.moonDir;
     this.lightDir.copy(lightDir);
-    this.sun.position.copy(focus).addScaledVector(lightDir, 600);
-    this.sun.target.position.copy(focus);
+    // shadow frustum: centred where the camera looks, snapped to shadow texels so edges don't crawl
+    const c = this.sun.shadow.camera;
+    const texel = (c.right - c.left) / this.sun.shadow.mapSize.x;
+    _lx.crossVectors(_up, lightDir);
+    if (_lx.lengthSq() < 1e-6) _lx.set(1, 0, 0);
+    _lx.normalize();
+    _ly.crossVectors(lightDir, _lx);
+    const fx = Math.round(shadowFocus.dot(_lx) / texel) * texel, fy = Math.round(shadowFocus.dot(_ly) / texel) * texel, fz = shadowFocus.dot(lightDir);
+    _sf.copy(_lx).multiplyScalar(fx).addScaledVector(_ly, fy).addScaledVector(lightDir, fz);
+    this.sun.position.copy(_sf).addScaledVector(lightDir, 1200);
+    this.sun.target.position.copy(_sf);
     this.sun.color.copy(k.sun);
     this.sun.intensity = k.sunI;
     this.hemi.color.copy(k.hemiSky);

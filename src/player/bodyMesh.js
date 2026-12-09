@@ -12,12 +12,12 @@ const TORSO = [
   [0.855, 0.11, 0.075, 0.08, 0, { hips: 1 }],
   [0.9, 0.152, 0.092, 0.108, 0, { hips: 1 }],
   [0.96, 0.152, 0.094, 0.104, 0, { hips: 0.85, spine: 0.15 }],
-  [1.03, 0.138, 0.09, 0.092, 0, { hips: 0.35, spine: 0.65 }],
-  [1.1, 0.134, 0.094, 0.086, 0, { spine: 1 }],
+  [1.03, 0.132, 0.088, 0.09, 0, { hips: 0.35, spine: 0.65 }],
+  [1.1, 0.128, 0.092, 0.086, 0, { spine: 1 }],
   [1.18, 0.148, 0.108, 0.09, 0, { spine: 0.5, chest: 0.5 }],
-  [1.25, 0.168, 0.124, 0.096, 0, { chest: 1 }],
-  [1.32, 0.18, 0.128, 0.1, 0, { chest: 1 }],
-  [1.38, 0.178, 0.108, 0.098, -0.005, { chest: 1 }],
+  [1.25, 0.174, 0.128, 0.098, 0, { chest: 1 }],
+  [1.32, 0.19, 0.132, 0.104, 0, { chest: 1 }],
+  [1.38, 0.188, 0.11, 0.1, -0.005, { chest: 1 }],
   [1.43, 0.145, 0.082, 0.085, -0.01, { chest: 1 }],
   [1.465, 0.075, 0.055, 0.062, -0.01, { chest: 0.6, neck: 0.4 }],
   [1.5, 0.054, 0.05, 0.054, 0, { neck: 1 }],
@@ -190,6 +190,7 @@ vec3 hexEdge(vec2 p) {
   vec2 a = abs(q.xy);
   return vec3(0.5 - max(dot(a, s * 0.5), a.x), q.zw);
 }
+float gH = 0.0;
 float sdSeg(vec2 p, vec2 a, vec2 b) { vec2 pa = p - a, ba = b - a; return length(pa - ba * clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0)); }
 `;
 
@@ -256,6 +257,17 @@ export function createBodyMaterial(type, colors = {}) {
         col = mix(col, vec3(0.012, 0.014, 0.02), belt);
         gMetal = mix(gMetal, 0.7, belt);
         gRough = mix(gRough, 0.25, belt);
+        // height field: raised rubberised web + muscle definition (pecs, sternum, abs, deltoids)
+        float fr = isT * smoothstep(0.03, 0.07, p.z);
+        float pecY = 1.235 + 1.6 * p.x * p.x;
+        float pec = (1.0 - smoothstep(0.0, 0.014, abs(p.y - pecY))) * step(abs(p.x), 0.16);
+        float stern = (1.0 - smoothstep(0.0, 0.008, abs(p.x))) * step(1.2, p.y) * step(p.y, 1.4);
+        float absL = (1.0 - smoothstep(0.0, 0.006, abs(p.x))) * step(0.99, p.y) * step(p.y, 1.21);
+        float absR = 0.0;
+        for (int i = 0; i < 3; i++) absR += (1.0 - smoothstep(0.0, 0.007, abs(p.y - (1.06 + 0.05 * float(i))))) * step(abs(p.x), 0.075);
+        float delt = isA * (1.0 - smoothstep(0.0, 0.012, abs(p.y - 1.27 - 0.25 * abs(p.z))));
+        gH = lat * 0.55 - (fr * (pec + stern * 0.8 + absL * 0.7 + absR * 0.7) + delt * 0.6) * (1.0 - accent * 0.5);
+        gH -= seam * 0.8;
         // energy lines
         float lw = 0.0035;
         float lines = 0.0;
@@ -266,7 +278,7 @@ export function createBodyMaterial(type, colors = {}) {
         float emb = 1.0 - smoothstep(0.0, 0.03, abs(p.x) / 0.045 + abs(p.y - 1.3) / 0.055 - 0.55);
         lines += front * (1.0 - smoothstep(lw, lw + fwidth(d) * 1.5, d));
         lines += front * (1.0 - smoothstep(lw * 0.9, lw * 0.9 + fwidth(dia) * 1.5, dia));
-        lines += front * emb * 0.8;
+        lines += front * emb * 0.6;
         // spine line on the back
         float back = isT * step(p.z, -0.03) * step(1.0, p.y) * step(p.y, 1.44);
         lines += back * (1.0 - smoothstep(lw, lw + fwidth(p.x) * 1.5, abs(p.x)));
@@ -282,7 +294,7 @@ export function createBodyMaterial(type, colors = {}) {
         lines += lat * bandG * 0.18 * (1.0 - accent);
         lines = clamp(lines, 0.0, 1.0);
         col = mix(col, vec3(0.05, 0.2, 0.2), lines * 0.8);
-        gEm = vec3(0.22, 0.95, 0.88) * lines * mix(0.9, 2.2, uNight);
+        gEm = vec3(0.22, 0.95, 0.88) * lines * mix(0.35, 2.0, uNight);
         diffuseColor.rgb = col;
       }
     `;
@@ -310,6 +322,18 @@ export function createBodyMaterial(type, colors = {}) {
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\n' + COMMON + 'uniform vec3 uJacket; uniform vec3 uPants; uniform vec3 uSkin;')
       .replace('#include <color_fragment>', '#include <color_fragment>\n' + (hero ? heroBody : thugBody))
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        ${hero ? `{
+          vec3 dpx = dFdx(-vViewPosition), dpy = dFdy(-vViewPosition);
+          float hx = dFdx(gH), hy = dFdy(gH);
+          vec3 r1 = cross(dpy, normal), r2 = cross(normal, dpx);
+          float det = dot(dpx, r1);
+          vec3 grad = sign(det) * (hx * r1 + hy * r2);
+          normal = normalize(abs(det) * normal - grad * 0.0025);
+        }` : ''}`
+      )
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = gRough;')
       .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = gMetal;')
       .replace(
@@ -323,6 +347,6 @@ export function createBodyMaterial(type, colors = {}) {
         }`
       );
   };
-  mat.customProgramCacheKey = () => 'body-' + (hero ? 'hero' : 'thug') + '-v1';
+  mat.customProgramCacheKey = () => 'body-' + (hero ? 'hero' : 'thug') + '-v2';
   return mat;
 }

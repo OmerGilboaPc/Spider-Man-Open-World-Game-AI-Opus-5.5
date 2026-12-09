@@ -19,6 +19,7 @@ import { Activities } from './activities/activities.js';
 import { HUD } from './ui/hud.js';
 import { clamp } from './core/utils.js';
 
+const _shD = new THREE.Vector3(), _shF = new THREE.Vector3();
 const QUALITY = {
   High: { pr: 1.5, shadow: 4096, extent: 170, bloom: true, shadows: true, ao: 12 },
   Medium: { pr: 1, shadow: 2048, extent: 140, bloom: true, shadows: true, ao: 8 },
@@ -161,6 +162,7 @@ class Game {
     this.scenePass.aoEnabled = Q.ao > 0;
     this.scenePass.aoSamples = Q.ao;
     this.env.setShadowExtent(Q.extent);
+    this._shExt = 0;
     this.renderer.shadowMap.enabled = Q.shadows;
     this.env.sun.castShadow = Q.shadows;
     if (this.env.sun.shadow.mapSize.x !== Q.shadow) {
@@ -409,7 +411,20 @@ class Game {
   _worldUpdate(dt, playing) {
     worldUniforms.uTime.value += dt;
     const focus = playing ? this.player.pos : this.debugFocus || this.city.auroraPos;
-    if (!this.paused) this.env.update(dt, focus);
+    // shadows follow the view: pushed ahead of the camera and widened with altitude
+    const cam = this.camera;
+    cam.getWorldDirection(_shD);
+    _shD.y = 0;
+    if (_shD.lengthSq() < 1e-4) _shD.set(0, 0, -1);
+    _shD.normalize();
+    const base = QUALITY[this.quality || 'High'].extent;
+    const ext = Math.min(base * 2.6, base * (1 + Math.max(0, cam.position.y - 25) / 140));
+    if (Math.abs(ext - (this._shExt || 0)) > base * 0.06) {
+      this._shExt = ext;
+      this.env.setShadowExtent(ext);
+    }
+    _shF.set(cam.position.x, Math.min(focus.y, cam.position.y), cam.position.z).addScaledVector(_shD, ext * 0.55);
+    if (!this.paused) this.env.update(dt, focus, _shF);
     this.city.update(dt, worldUniforms.uTime.value, this.env.hours);
     this.city.setNight(worldUniforms.uNight.value);
     this.traffic.update(dt);
@@ -447,7 +462,7 @@ class Game {
     u.uGain.value.set(1.02 * g + 0.97 * n, 1.0 * g + 0.99 * n, 0.98 * g + 1.05 * n);
     u.uGamma.value.set(1.0, 1.0, 1.0);
     u.uSat.value = 1.14 * g + 1.12 * n;
-    u.uContrast.value = 1.06 * g + 1.1 * n;
+    u.uContrast.value = 1.12 * g + 1.1 * n;
   }
 }
 

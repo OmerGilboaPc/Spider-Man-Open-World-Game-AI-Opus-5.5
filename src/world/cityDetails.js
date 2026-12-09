@@ -150,6 +150,22 @@ export function buildCityDetails(city) {
   capGeo.translate(0, 0.45, 0);
   add(instanced(capGeo, metal, P.vent, (v) => compose(v.x, v.y + v.h, v.z, 0, v.r, v.r * 1.2, v.r)));
 
+  // ductwork and pipe runs (with small support blocks)
+  const galv = new THREE.MeshStandardMaterial({ color: 0x9aa0a5, roughness: 0.38, metalness: 0.8 });
+  const unit = new THREE.BoxGeometry(1, 1, 1);
+  add(instanced(unit, galv, P.duct, (d) => compose((d.x0 + d.x1) / 2, (d.y0 + d.y1) / 2, (d.z0 + d.z1) / 2, 0, d.x1 - d.x0, d.y1 - d.y0, d.z1 - d.z0)));
+  const sup = [];
+  for (const d of P.duct) {
+    const alongX = d.x1 - d.x0 > d.z1 - d.z0, L = alongX ? d.x1 - d.x0 : d.z1 - d.z0;
+    for (let u = 0.8; u < L - 0.3; u += 2.4) sup.push(alongX ? { x: d.x0 + u, z: (d.z0 + d.z1) / 2, top: d.y0, h: 0.18, w: 0.2, d: d.z1 - d.z0 + 0.2 } : { x: (d.x0 + d.x1) / 2, z: d.z0 + u, top: d.y0, h: 0.18, w: d.x1 - d.x0 + 0.2, d: 0.2 });
+  }
+  for (const p of P.pipe) for (let u = p.a + 0.5; u < p.b; u += 3) sup.push(p.ax === 'x' ? { x: u, z: p.c, top: p.y - p.r, h: 0.25, w: 0.15, d: 0.3 } : { x: p.c, z: u, top: p.y - p.r, h: 0.25, w: 0.3, d: 0.15 });
+  add(instanced(unit, darkMetal, sup, (q) => compose(q.x, q.top - q.h / 2, q.z, 0, q.w, q.h, q.d)));
+  const pipeGeo = new THREE.CylinderGeometry(1, 1, 1, 8, 1, true);
+  pipeGeo.rotateZ(Math.PI / 2);
+  const pipeMat = new THREE.MeshStandardMaterial({ color: 0x6f7378, roughness: 0.5, metalness: 0.6 });
+  add(instanced(pipeGeo, pipeMat, P.pipe, (p) => compose(p.ax === 'x' ? (p.a + p.b) / 2 : p.c, p.y, p.ax === 'x' ? p.c : (p.a + p.b) / 2, p.ax === 'x' ? 0 : Math.PI / 2, p.b - p.a, p.r, p.r)));
+
   // skylights: glass hip with a metal frame
   const skyGeo = new THREE.CylinderGeometry(0.62, 1, 1, 4, 1);
   skyGeo.rotateY(Math.PI / 4);

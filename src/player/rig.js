@@ -127,17 +127,27 @@ export class Rig {
     // hands (gloved mitt + thumb) and boots
     const handSide = (s, el) => {
       const handMat = hero ? M.dark : M.skin;
-      const palm = add(el, capsule(0.033, 0.05, 8), handMat, 0, -0.335, 0.006, 1.15, 1, 0.62);
+      // palm block + four slightly curled fingers + thumb
+      const palm = add(el, capsule(0.03, 0.035, 8), handMat, 0, -0.318, 0.004, 1.3, 1, 0.62);
       palm.rotation.z = s * 0.05;
-      const thumb = add(el, capsule(0.013, 0.035, 6), handMat, s * -0.03, -0.31, 0.02);
-      thumb.rotation.set(0.4, 0, s * 0.6);
+      for (let f = 0; f < 4; f++) {
+        const fx = (f - 1.5) * 0.017 * -s;
+        const len = f === 0 || f === 3 ? 0.03 : 0.038;
+        const prox = add(el, capsule(0.0085, len * 0.55, 6), handMat, fx, -0.372, 0.008);
+        prox.rotation.x = 0.35;
+        const dist = add(el, capsule(0.0078, len * 0.4, 6), handMat, fx, -0.402 + (f === 0 || f === 3 ? 0.006 : 0), 0.024);
+        dist.rotation.x = 0.95;
+        prox.castShadow = dist.castShadow = false;
+      }
+      const thumb = add(el, capsule(0.011, 0.03, 6), handMat, s * -0.034, -0.33, 0.02);
+      thumb.rotation.set(0.5, 0, s * 0.55);
       if (hero) {
         const shooter = add(el, new THREE.CylinderGeometry(0.02, 0.022, 0.026, 12), M.accent, 0, -0.255, 0.035);
         shooter.rotation.x = Math.PI / 2;
         add(el, new THREE.CylinderGeometry(0.009, 0.009, 0.004, 10), M.glow, 0, -0.255, 0.05).rotation.x = Math.PI / 2;
       }
       const hand = new THREE.Object3D();
-      hand.position.y = -0.33;
+      hand.position.y = -0.36;
       el.add(hand);
       return hand;
     };

@@ -98,7 +98,7 @@ export class City {
     this._renderBoxes = new Map(); // chunkKey -> [{box, color, style}]
     this._props = {
       ac: [], tank: [], tankLeg: [], antenna: [], warn: [], crown: [],
-      vent: [], skylight: [], solar: [], feSlab: [], feRail: [], feStair: [], awning: [], board: [],
+      vent: [], duct: [], pipe: [], skylight: [], solar: [], feSlab: [], feRail: [], feStair: [], awning: [], board: [],
     };
 
     this.buildingMat = createBuildingMaterial();
@@ -547,7 +547,14 @@ export class City {
       this._addRenderBox(t.minX, y0, t.maxZ - th, t.maxX, y1, t.maxZ, pst, false);
       this._addRenderBox(t.minX, y0, t.minZ + th, t.minX + th, y1, t.maxZ - th, pst, false);
       this._addRenderBox(t.maxX - th, y0, t.minZ + th, t.maxX, y1, t.maxZ - th, pst, false);
-      t.parapetH = ph;
+      // coping cap on the parapet
+      const cp = 0.06, cy = y1 + 0.09;
+      const cst = { color: stoneLike ? '#b3ab9e' : '#8b8f93', style: [4, 3, 4, rng()] };
+      this._addRenderBox(t.minX - cp, y1, t.minZ - cp, t.maxX + cp, cy, t.minZ + th + cp, cst, false);
+      this._addRenderBox(t.minX - cp, y1, t.maxZ - th - cp, t.maxX + cp, cy, t.maxZ + cp, cst, false);
+      this._addRenderBox(t.minX - cp, y1, t.minZ + th + cp, t.minX + th + cp, cy, t.maxZ - th - cp, cst, false);
+      this._addRenderBox(t.maxX - th - cp, y1, t.minZ + th + cp, t.maxX + cp, cy, t.maxZ - th - cp, cst, false);
+      t.parapetH = ph + 0.09;
       // projecting cornice on masonry buildings and podiums
       if (stoneLike || t.rs.style[2] === 0 || (t === tiers[0] && tiers.length > 1)) {
         const o = 0.5, cy0 = t.maxY - 0.75, cy1 = t.maxY + 0.06;
@@ -643,6 +650,30 @@ export class City {
         const x = t.minX + 2 + rng() * (w - 4 - sx), z = t.minZ + 2 + rng() * (dd - 4 - sz);
         this._props.ac.push({ x0: x, z0: z, x1: x + sx, z1: z + sz, y0: t.maxY, y1: t.maxY + sy });
         this.addBox(new Box(x, t.maxY, z, x + sx, t.maxY + sy, z + sz, 'prop'));
+        // galvanised supply duct from the unit toward the nearest roof edge
+        if (rng() < 0.7) {
+          const dw = 0.5 + rng() * 0.25, dh = 0.42 + rng() * 0.2, dy = t.maxY + 0.18;
+          const cxm = x + sx / 2, czm = z + sz / 2;
+          if (rng() < 0.5) {
+            const toMax = t.maxX - (x + sx) < x - t.minX;
+            const a = toMax ? x + sx : t.minX + 0.6, b = toMax ? t.maxX - 0.6 : x;
+            if (b - a > 1) this._props.duct.push({ x0: a, x1: b, z0: czm - dw / 2, z1: czm + dw / 2, y0: dy, y1: dy + dh });
+          } else {
+            const toMax = t.maxZ - (z + sz) < z - t.minZ;
+            const a = toMax ? z + sz : t.minZ + 0.6, b = toMax ? t.maxZ - 0.6 : z;
+            if (b - a > 1) this._props.duct.push({ z0: a, z1: b, x0: cxm - dw / 2, x1: cxm + dw / 2, y0: dy, y1: dy + dh });
+          }
+        }
+      }
+      // pipe runs along one roof edge
+      if (rng() < 0.55 && w > 8 && dd > 8) {
+        const n = 1 + Math.floor(rng() * 3);
+        const alongX = rng() < 0.5, side = rng() < 0.5;
+        for (let k = 0; k < n; k++) {
+          const off = 0.75 + k * 0.28, r = 0.05 + rng() * 0.05;
+          if (alongX) this._props.pipe.push({ ax: 'x', a: t.minX + 0.6, b: t.maxX - 0.6, c: side ? t.minZ + off : t.maxZ - off, y: t.maxY + 0.25 + r, r });
+          else this._props.pipe.push({ ax: 'z', a: t.minZ + 0.6, b: t.maxZ - 0.6, c: side ? t.minX + off : t.maxX - off, y: t.maxY + 0.25 + r, r });
+        }
       }
       if (t.isCrown) continue;
       // vents and exhaust stacks
@@ -967,6 +998,94 @@ export class City {
     }
   }
 
+  /**
+   * Real geometric depth on facades, aligned with the window grid of the facade shader
+   * (columns fitted per face, floors on world-space multiples of the floor height):
+   * stone pilasters, glass-tower fins, ribbon floor ledges, brick belt courses and storefront cornices.
+   */
+  _buildFacadeRelief(list, unitBox) {
+    const mas = [], fins = [];
+    const col = new THREE.Color();
+    for (const it of list) {
+      const b = it.box;
+      if (b.kind !== 'bld' || b.isCrown || !it.style) continue;
+      const W = b.maxX - b.minX, D = b.maxZ - b.minZ, H = b.maxY - b.minY;
+      if (Math.min(W, D) < 5 || H < 7) continue;
+      const [floorH, colW, type, seed] = it.style;
+      const onGround = b.minY < 0.6;
+      const y0 = onGround ? 4.95 : b.minY + 0.2;
+      const y1 = b.maxY - 0.7;
+      if (y1 - y0 < 2) continue;
+      col.set(it.color);
+      const faces = [
+        { w: D, n: [1, 0], at: (u) => [b.maxX, b.minZ + u] },
+        { w: D, n: [-1, 0], at: (u) => [b.minX, b.minZ + u] },
+        { w: W, n: [0, 1], at: (u) => [b.minX + u, b.maxZ] },
+        { w: W, n: [0, -1], at: (u) => [b.minX + u, b.minZ] },
+      ];
+      for (const f of faces) {
+        const nCol = Math.max(1, Math.floor(f.w / colW + 0.5));
+        const cw = f.w / nCol;
+        const along = f.n[0] !== 0 ? 'z' : 'x';
+        // element: centre u along the face, width along, depth out of the wall, y range
+        const el = (arr, u, wAlong, depth, ya, yb, c, sty) => {
+          const [x, z] = f.at(u);
+          const cx = x + f.n[0] * depth * 0.5, cz = z + f.n[1] * depth * 0.5;
+          const sx = along === 'x' ? wAlong : depth, sz = along === 'z' ? wAlong : depth;
+          arr.push({ x: cx, y: (ya + yb) / 2, z: cz, sx, sy: yb - ya, sz, c, sty });
+        };
+        const sty = [floorH, colW, 4, seed];
+        if (type === 0 && cw > 1.9) {
+          // pilasters between bays, wider piers at the corners
+          const pw = Math.min(0.42, cw * 0.17);
+          for (let k = 0; k <= nCol; k++) {
+            const corner = k === 0 || k === nCol;
+            const w = corner ? pw * 1.6 : pw;
+            const u = k === 0 ? w / 2 : k === nCol ? f.w - w / 2 : k * cw;
+            el(mas, u, w, corner ? 0.22 : 0.16, y0, y1, col.clone().multiplyScalar(1.04), sty);
+          }
+        } else if (type === 1) {
+          // slim aluminium fins every other mullion
+          for (let k = 2; k < nCol; k += 2) el(fins, k * cw, 0.09, 0.42, y0, y1 + 0.5, null, null);
+        } else if (type === 2) {
+          // projecting floor slabs / sun-shade ledges
+          const k0 = Math.ceil((y0 + 0.1) / floorH), k1 = Math.floor((y1 - 0.2) / floorH);
+          for (let k = k0; k <= k1; k++) el(mas, f.w / 2, f.w + 0.56, 0.28, k * floorH + 0.02, k * floorH + 0.2, col.clone().multiplyScalar(0.95), sty);
+        } else if (type === 3) {
+          // brick belt courses every few floors
+          const k0 = Math.ceil((y0 + 0.1) / floorH), k1 = Math.floor((y1 - 0.2) / floorH);
+          for (let k = k0; k <= k1; k++) if (k % 4 === 0) el(mas, f.w / 2, f.w + 0.2, 0.1, k * floorH + 0.02, k * floorH + 0.24, new THREE.Color(0.62, 0.59, 0.54), sty);
+        }
+        // storefront cornice over the shop signs
+        if (onGround && type !== 5 && type !== 4 && f.w > 6) el(mas, f.w / 2, f.w + 0.6, 0.3, 4.62, 4.95, col.clone().multiplyScalar(type === 3 ? 0.55 : 0.85), sty);
+      }
+    }
+    const m = new THREE.Matrix4();
+    if (mas.length) {
+      const geo = unitBox.clone();
+      const styles = new Float32Array(mas.length * 4);
+      const mesh = new THREE.InstancedMesh(geo, this.buildingMat, mas.length);
+      mas.forEach((e, i) => {
+        m.makeScale(e.sx, e.sy, e.sz).setPosition(e.x, e.y, e.z);
+        mesh.setMatrixAt(i, m);
+        mesh.setColorAt(i, e.c);
+        styles.set(e.sty, i * 4);
+      });
+      geo.setAttribute('aStyle', new THREE.InstancedBufferAttribute(styles, 4));
+      mesh.castShadow = mesh.receiveShadow = true;
+      mesh.computeBoundingSphere();
+      this.group.add(mesh);
+    }
+    if (fins.length) {
+      if (!this._finMat) this._finMat = new THREE.MeshStandardMaterial({ color: 0x3a4149, roughness: 0.32, metalness: 0.85 });
+      const mesh = new THREE.InstancedMesh(unitBox, this._finMat, fins.length);
+      fins.forEach((e, i) => mesh.setMatrixAt(i, m.makeScale(e.sx, e.sy, e.sz).setPosition(e.x, e.y, e.z)));
+      mesh.castShadow = mesh.receiveShadow = true;
+      mesh.computeBoundingSphere();
+      this.group.add(mesh);
+    }
+  }
+
   // ------------------------------------------------------------- meshes
   _buildMeshes() {
     const unitBox = new THREE.BoxGeometry(1, 1, 1);
@@ -990,6 +1109,7 @@ export class City {
       mesh.receiveShadow = true;
       mesh.computeBoundingSphere();
       this.group.add(mesh);
+      this._buildFacadeRelief(list, unitBox);
     }
 
     // ground & roads
@@ -1673,15 +1793,19 @@ function mergeGeos(geos) {
   let total = 0;
   for (const g of parts) total += g.attributes.position.count;
   const pos = new Float32Array(total * 3), nor = new Float32Array(total * 3);
+  const hasCol = parts.every((g) => g.attributes.color);
+  const colA = hasCol ? new Float32Array(total * 3) : null;
   let o = 0;
   for (const g of parts) {
     pos.set(g.attributes.position.array, o * 3);
     nor.set(g.attributes.normal.array, o * 3);
+    if (hasCol) colA.set(g.attributes.color.array, o * 3);
     o += g.attributes.position.count;
   }
   const out = new THREE.BufferGeometry();
   out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   out.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  if (hasCol) out.setAttribute('color', new THREE.BufferAttribute(colA, 3));
   return out;
 }
 export { mergeGeos, Box };
