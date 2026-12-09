@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import { mulberry32, valueNoise, pick, clamp } from '../core/utils.js';
+import { createBuildingMaterial } from './buildingMaterial.js';
+import { buildCityDetails } from './cityDetails.js';
 import {
-  createBuildingMaterial,
   createNightGlowMaterial,
   createFoliageMaterial,
   createRoadMaterial,
+  createSidewalkMaterial,
   sidewalkTexture,
   glowTexture,
 } from './materials.js';
@@ -53,13 +55,13 @@ export const roadCenter = (k) => -HALF + k * PITCH; // k = 0..GRID
 export const isPark = (i, j) => i >= PARK.i0 && i <= PARK.i1 && j >= PARK.j0 && j <= PARK.j1;
 
 const PALETTES = {
-  glass: ['#7f8b94', '#58636c', '#a9b3b8', '#3a434b', '#6c7a80'],
-  limestone: ['#c8b99c', '#b6a586', '#d4c9b0', '#a19786', '#bfb39e'],
-  brick: ['#8a4a3a', '#7a3d30', '#9b5a43', '#6c3a2d', '#a06e4e', '#8c5e4c'],
-  brown: ['#6a4938', '#5b3f33', '#74533f'],
-  concrete: ['#9a9a95', '#85878a', '#b1afa7', '#76797c'],
-  industrial: ['#7c6959', '#5c6165', '#897967', '#6a5a4c'],
-  modern: ['#d9dcdc', '#c3c8cb', '#9fa7ad', '#e3ded4'],
+  glass: ['#56687a', '#3a4a59', '#7a8a95', '#2c3843', '#4d6470', '#6c7d78', '#5d6f86'],
+  limestone: ['#cdbb98', '#b9a17c', '#dbcfb4', '#a9987d', '#c4b395', '#e2d8c2'],
+  brick: ['#8e3f2e', '#7a3326', '#a1503a', '#6b3328', '#9c5f45', '#82483a', '#b0654a'],
+  brown: ['#6a4938', '#5b3f33', '#74533f', '#80563e'],
+  concrete: ['#9a9a95', '#85878a', '#b1afa7', '#76797c', '#a49a8c'],
+  industrial: ['#7c6959', '#5c6165', '#897967', '#6a5a4c', '#5e6e6a'],
+  modern: ['#dfe2e2', '#c8ccce', '#a9b1b6', '#ece6da', '#9aa3a8'],
 };
 
 /** Axis-aligned box used for both rendering and collision. */
@@ -94,7 +96,10 @@ export class City {
     this.chunkSize = 448;
 
     this._renderBoxes = new Map(); // chunkKey -> [{box, color, style}]
-    this._props = { ac: [], tank: [], tankLeg: [], antenna: [], warn: [], crown: [] };
+    this._props = {
+      ac: [], tank: [], tankLeg: [], antenna: [], warn: [], crown: [],
+      vent: [], skylight: [], solar: [], feSlab: [], feRail: [], feStair: [], awning: [], board: [],
+    };
 
     this.buildingMat = createBuildingMaterial();
     this._generate();
@@ -250,6 +255,8 @@ export class City {
 
     // landmark: Aurora Tower block
     this.auroraBlock = [10, 12];
+    const ab = blockRect(10, 12);
+    this._auroraXZ = { x: (ab.x0 + ab.x1) / 2, z: (ab.z0 + ab.z1) / 2 };
     for (let i = 0; i < GRID; i++)
       for (let j = 0; j < GRID; j++) {
         if (isPark(i, j)) continue;
@@ -408,6 +415,7 @@ export class City {
 
   _addRenderBox(x0, y0, z0, x1, y1, z1, kindStyle, collide = true, kind = 'bld') {
     const box = new Box(x0, y0, z0, x1, y1, z1, kind);
+    box.rs = kindStyle;
     if (collide) this.addBox(box, kindStyle);
     else {
       const ck = this._chunkKey((x0 + x1) / 2, (z0 + z1) / 2);
@@ -457,6 +465,7 @@ export class City {
         if (cx1 - cx0 > 6 && cz1 - cz0 > 6) {
           const ch = 4 + rng() * 6;
           const crown = this._addRenderBox(cx0, top.maxY, cz0, cx1, top.maxY + ch, cz1, this._style('plain', rng));
+          crown.isCrown = true;
           this._props.crown.push({ x0: top.minX, x1: top.maxX, z0: top.minZ, z1: top.maxZ, y: top.maxY });
           tiers.push(crown);
         }
@@ -482,14 +491,16 @@ export class City {
       }
     }
     const roofTop = tiers.reduce((m, b) => (b.maxY > m.maxY ? b : m), tiers[0]);
-    // perches on corners of each tier top
+    this._buildingDetails(tiers, kind, d, rng, rowHouse);
+    // perches on corners of each tier top (standing on the parapet)
     for (const t of tiers) {
       if (t.maxY < 12) continue;
-      const k = 0.35;
-      this.addPerch(t.minX + k, t.maxY, t.minZ + k);
-      this.addPerch(t.maxX - k, t.maxY, t.minZ + k);
-      this.addPerch(t.minX + k, t.maxY, t.maxZ - k);
-      this.addPerch(t.maxX - k, t.maxY, t.maxZ - k);
+      const k = 0.18;
+      const py = t.maxY + (t.parapetH || 0);
+      this.addPerch(t.minX + k, py, t.minZ + k);
+      this.addPerch(t.maxX - k, py, t.minZ + k);
+      this.addPerch(t.minX + k, py, t.maxZ - k);
+      this.addPerch(t.maxX - k, py, t.maxZ - k);
     }
     // warning lights on tall buildings
     if (roofTop.maxY > 140) {
@@ -508,6 +519,120 @@ export class City {
     });
   }
 
+  /** Which faces of a box look onto a street: returns [{n:[nx,nz], ...frame}] */
+  _streetFaces(t, maxGap = 9) {
+    const [i, j] = blockIndexAt((t.minX + t.maxX) / 2, (t.minZ + t.maxZ) / 2);
+    const br = blockRect(i, j);
+    const out = [];
+    if (t.minZ - br.z0 < maxGap) out.push(faceFrame(t, 'nz'));
+    if (br.z1 - t.maxZ < maxGap) out.push(faceFrame(t, 'pz'));
+    if (t.minX - br.x0 < maxGap) out.push(faceFrame(t, 'nx'));
+    if (br.x1 - t.maxX < maxGap) out.push(faceFrame(t, 'px'));
+    return out;
+  }
+
+  _buildingDetails(tiers, kind, d, rng, rowHouse) {
+    const P = this._props;
+    const stoneLike = kind === 'limestone' || kind === 'brick' || kind === 'brown';
+    const dark = (hex, k) => '#' + new THREE.Color(hex).multiplyScalar(k).getHexString();
+    for (const t of tiers) {
+      const w = t.maxX - t.minX, dd = t.maxZ - t.minZ;
+      if (t.isCrown || !t.rs || t.maxY < 7 || w < 5 || dd < 5) continue;
+      // parapet walls around the roof edge
+      const ph = rowHouse ? 0.75 + rng() * 0.35 : 0.95 + rng() * 0.45;
+      const th = 0.32;
+      const y0 = t.maxY, y1 = t.maxY + ph;
+      const pst = { color: dark(t.rs.color, 0.9), style: [4, 3, 4, rng()] };
+      this._addRenderBox(t.minX, y0, t.minZ, t.maxX, y1, t.minZ + th, pst, false);
+      this._addRenderBox(t.minX, y0, t.maxZ - th, t.maxX, y1, t.maxZ, pst, false);
+      this._addRenderBox(t.minX, y0, t.minZ + th, t.minX + th, y1, t.maxZ - th, pst, false);
+      this._addRenderBox(t.maxX - th, y0, t.minZ + th, t.maxX, y1, t.maxZ - th, pst, false);
+      t.parapetH = ph;
+      // projecting cornice on masonry buildings and podiums
+      if (stoneLike || t.rs.style[2] === 0 || (t === tiers[0] && tiers.length > 1)) {
+        const o = 0.5, cy0 = t.maxY - 0.75, cy1 = t.maxY + 0.06;
+        const cst = { color: dark(t.rs.color, stoneLike ? 1.08 : 0.85), style: [4, 3, 4, rng()] };
+        this._addRenderBox(t.minX - o, cy0, t.minZ - o, t.maxX + o, cy1, t.minZ + 0.2, cst, false);
+        this._addRenderBox(t.minX - o, cy0, t.maxZ - 0.2, t.maxX + o, cy1, t.maxZ + o, cst, false);
+        this._addRenderBox(t.minX - o, cy0, t.minZ + 0.2, t.minX + 0.2, cy1, t.maxZ - 0.2, cst, false);
+        this._addRenderBox(t.maxX - 0.2, cy0, t.minZ + 0.2, t.maxX + o, cy1, t.maxZ - 0.2, cst, false);
+      }
+    }
+    const base = tiers[0];
+    if (!base.rs || base.minY > 0.5) return;
+    const faces = this._streetFaces(base);
+    const floorH = base.rs.style[0];
+    // fire escapes on brick walk-ups and lofts
+    if (kind === 'brick' && base.maxY > 12 && base.maxY < 55 && faces.length && rng() < 0.6) {
+      const f = faces[Math.floor(rng() * faces.length)];
+      if (f.width > 9) {
+        const fw = Math.min(6.5, f.width - 3);
+        const u0 = 1.5 + rng() * (f.width - fw - 3);
+        const nF = Math.floor((base.maxY - 1.5) / floorH);
+        const depth = 1.35;
+        for (let k = 1; k < nF; k++) {
+          const y = k * floorH + 0.02;
+          const c = f.at(u0 + fw / 2, depth / 2);
+          P.feSlab.push({ x: c[0], y, z: c[1], w: fw, d: depth, rot: f.rot });
+          const r = f.at(u0 + fw / 2, depth);
+          P.feRail.push({ x: r[0], y, z: r[1], w: fw, rot: f.rot });
+          for (const su of [u0, u0 + fw]) {
+            const sr = f.at(su, depth / 2);
+            P.feRail.push({ x: sr[0], y, z: sr[1], w: depth, rot: f.rot + Math.PI / 2 });
+          }
+          if (k < nF - 1) {
+            const dir = k % 2 ? 1 : -1;
+            const sc = f.at(u0 + fw / 2, depth * 0.55);
+            P.feStair.push({ x: sc[0], y: y + floorH / 2, z: sc[1], len: Math.hypot(fw * 0.62, floorH), pitch: Math.atan2(floorH, fw * 0.62) * dir, rot: f.rot });
+          }
+        }
+      }
+    }
+    // storefront awnings
+    if (kind !== 'glass' && kind !== 'industrial' && !(kind === 'modern' && rng() < 0.5)) {
+      for (const f of faces) {
+        if (f.width < 6) continue;
+        const nb = Math.max(1, Math.floor(f.width / 4.2));
+        const bw = f.width / nb;
+        const pAw = d === 0 || d === 3 ? 0.45 : 0.3;
+        const colorSeed = rng();
+        for (let b = 0; b < nb; b++) {
+          if (rng() > pAw) continue;
+          const c = f.at((b + 0.5) * bw, 0);
+          P.awning.push({ x: c[0], z: c[1], w: bw - 0.5, rot: f.rot, c: (colorSeed + rng() * 0.25) % 1 });
+        }
+      }
+    }
+    // billboards: on low/mid roofs, and screens on tall towers near Aurora
+    const top = tiers.filter((t) => !t.isCrown).reduce((m, b) => (b.maxY > m.maxY ? b : m), tiers[0]);
+    const tf = this._streetFaces(top, 14);
+    if (tf.length && top.maxY > 12 && top.maxY < 75 && (d === 3 || d === 4 || d === 0 || d === 5) && rng() < (d === 3 ? 0.2 : 0.09)) {
+      const f = tf[0];
+      if (f.width > 9) {
+        const bwid = Math.min(12, f.width - 2), bh = bwid * 0.5;
+        const c = f.at(f.width / 2, -2.2);
+        const y = top.maxY + (top.parapetH || 0) + 2.2;
+        P.board.push({ x: c[0], y, z: c[1], w: bwid, h: bh, rot: f.rot, ad: Math.floor(rng() * 8), legs: true });
+        this.addBox(new Box(c[0] - 0.6 - (f.rot % Math.PI ? 0 : bwid / 2), y, c[1] - 0.6 - (f.rot % Math.PI ? bwid / 2 : 0), c[0] + 0.6 + (f.rot % Math.PI ? 0 : bwid / 2), y + bh, c[1] + 0.6 + (f.rot % Math.PI ? bwid / 2 : 0), 'prop'));
+        this.addPerch(c[0], y + bh + 0.2, c[1], 'tank');
+      }
+    }
+    if (top.maxY > 45 && (d === 3 || d === 5)) {
+      const cx = (top.minX + top.maxX) / 2, cz = (top.minZ + top.maxZ) / 2;
+      const dA = Math.hypot(cx - this._auroraXZ.x, cz - this._auroraXZ.z);
+      if (dA < 520 && rng() < 0.45) {
+        const fs = this._streetFaces(base, 10);
+        const f = fs[Math.floor(rng() * fs.length)];
+        if (f && f.width > 16) {
+          const bwid = Math.min(20, f.width - 4), bh = bwid * 0.5;
+          const c = f.at(f.width * (0.3 + rng() * 0.4), 0.25);
+          const y = Math.min(base.maxY - bh - 2, 9 + rng() * 18);
+          if (y > 6) P.board.push({ x: c[0], y, z: c[1], w: bwid, h: bh, rot: f.rot, ad: Math.floor(rng() * 8), legs: false, screen: rng() < 0.5 });
+        }
+      }
+    }
+  }
+
   _roofProps(tiers, d, rng, h) {
     for (const t of tiers) {
       const w = t.maxX - t.minX, dd = t.maxZ - t.minZ;
@@ -518,6 +643,31 @@ export class City {
         const x = t.minX + 2 + rng() * (w - 4 - sx), z = t.minZ + 2 + rng() * (dd - 4 - sz);
         this._props.ac.push({ x0: x, z0: z, x1: x + sx, z1: z + sz, y0: t.maxY, y1: t.maxY + sy });
         this.addBox(new Box(x, t.maxY, z, x + sx, t.maxY + sy, z + sz, 'prop'));
+      }
+      if (t.isCrown) continue;
+      // vents and exhaust stacks
+      const nV = 1 + Math.floor(rng() * 5);
+      for (let k = 0; k < nV; k++) {
+        const r = 0.1 + rng() * 0.22;
+        this._props.vent.push({ x: t.minX + 1.5 + rng() * (w - 3), z: t.minZ + 1.5 + rng() * (dd - 3), y: t.maxY, r, h: 0.4 + rng() * (r > 0.24 ? 1.0 : 0.6) });
+      }
+      // stair bulkhead with door
+      if (w > 12 && dd > 12 && rng() < 0.7) {
+        const bx = rng() < 0.5 ? t.minX + 2 : t.maxX - 6, bz = rng() < 0.5 ? t.minZ + 2 : t.maxZ - 5;
+        this._addRenderBox(bx, t.maxY, bz, bx + 4, t.maxY + 3.1, bz + 3, { color: '#8d8a84', style: [4, 3, 4, rng()] }, true, 'prop');
+      }
+      // skylights
+      if (rng() < 0.35 && w > 14 && dd > 14) {
+        const n = 1 + Math.floor(rng() * 3);
+        const sx = t.minX + 4 + rng() * (w - 12), sz = t.minZ + 4 + rng() * (dd - 10);
+        for (let k = 0; k < n; k++) this._props.skylight.push({ x: sx + k * 3.2, z: sz, y: t.maxY, w: 2.4, d: 3.5 });
+      }
+      // solar arrays on low residential roofs
+      if ((d === 0 || d === 4) && h < 60 && w > 14 && dd > 12 && rng() < 0.3) {
+        const rows = Math.floor((dd - 6) / 2.6);
+        const len = Math.min(10, w - 6);
+        const sx = t.minX + 3 + rng() * (w - 6 - len);
+        for (let r = 0; r < rows; r++) this._props.solar.push({ x: sx + len / 2, z: t.minZ + 3 + r * 2.6, y: t.maxY, len });
       }
       if ((d === 0 || d === 1 || d === 2 || (d === 4 && h < 90)) && rng() < 0.45 && t === tiers[tiers.length - 1]) {
         const r = 2.2 + rng() * 0.8;
@@ -850,17 +1000,7 @@ export class City {
     this.group.add(ground);
 
     // sidewalks
-    const swTex = sidewalkTexture();
-    const swMat = new THREE.MeshStandardMaterial({ map: swTex, roughness: 0.85, color: 0xd8d4cc });
-    swMat.onBeforeCompile = (shader) => {
-      shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nvarying vec3 vSWP;')
-        .replace('#include <project_vertex>', '#include <project_vertex>\nvec4 swp = vec4(transformed,1.0);\n#ifdef USE_INSTANCING\nswp = instanceMatrix*swp;\n#endif\nvSWP = (modelMatrix*swp).xyz;');
-      shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying vec3 vSWP;')
-        .replace('#include <map_fragment>', 'vec4 sampledDiffuseColor = texture2D(map, vSWP.xz / 8.0 + vSWP.y * 0.13);\ndiffuseColor *= sampledDiffuseColor;');
-    };
-    swMat.customProgramCacheKey = () => 'sidewalk';
+    const swMat = createSidewalkMaterial(PITCH, HALF, STREET, BLOCK);
     const swList = this.sidewalks;
     const swMesh = new THREE.InstancedMesh(unitBox, swMat, swList.length);
     swList.forEach((b, idx) => {
@@ -874,7 +1014,7 @@ export class City {
     // seawall
     const wallMat = new THREE.MeshStandardMaterial({ color: 0x6d6a64, roughness: 0.95 });
     const sw = new THREE.Mesh(new THREE.BoxGeometry(ISLAND * 2 + 4, 8, ISLAND * 2 + 4), wallMat);
-    sw.position.y = -3.75;
+    sw.position.y = -4.02; // top just below the road surface
     this.group.add(sw);
 
     // mainland ground
@@ -889,6 +1029,7 @@ export class City {
 
     this._buildPark(m);
     this._buildProps(m, col);
+    buildCityDetails(this);
     this._buildLamps(m);
     this._buildTrees(m, col);
     this._buildDocks(m, col);
@@ -1106,40 +1247,100 @@ export class City {
     this.group.add(poles, heads, pools);
   }
 
+  _treeCrownGeometry(seed) {
+    // clustered, noise-displaced blobs with soft spherical normals and baked occlusion
+    const rng = mulberry32(seed);
+    const parts = [];
+    const blobs = [[0, 0, 0, 2.3]];
+    for (let i = 0; i < 11; i++) {
+      const a = rng() * Math.PI * 2, e = (rng() - 0.35) * 1.4, d = 1.5 + rng() * 0.9;
+      blobs.push([Math.cos(a) * Math.cos(e) * d, Math.sin(e) * d * 0.8, Math.sin(a) * Math.cos(e) * d, 0.9 + rng() * 0.8]);
+    }
+    for (const [x, y, z, r] of blobs) {
+      const g = new THREE.IcosahedronGeometry(r, 2);
+      g.translate(x, y, z);
+      parts.push(g);
+    }
+    const geo = mergeGeos(parts);
+    const pos = geo.attributes.position;
+    const nor = geo.attributes.normal;
+    const colors = new Float32Array(pos.count * 3);
+    const v = new THREE.Vector3(), n = new THREE.Vector3(), sph = new THREE.Vector3();
+    const off = rng() * 100;
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i);
+      n.fromBufferAttribute(nor, i);
+      const d = valueNoise(v.x * 1.3 + off, v.z * 1.3 + v.y * 0.9) * 0.7 + valueNoise(v.x * 3.1 + v.y * 2.3, v.z * 3.1 + off) * 0.3;
+      v.addScaledVector(n, (d - 0.5) * 1.1);
+      pos.setXYZ(i, v.x, v.y, v.z);
+      sph.copy(v).multiply(new THREE.Vector3(1, 1.3, 1)).normalize();
+      n.lerp(sph, 0.75).normalize();
+      nor.setXYZ(i, n.x, n.y, n.z);
+      const len = v.length();
+      const occ = clamp(0.45 + 0.55 * (len / 3.4) + v.y * 0.08, 0.3, 1.15);
+      const tip = valueNoise(v.x * 2 + 5, v.z * 2 + v.y) > 0.62 ? 1.15 : 1;
+      colors[i * 3] = occ * tip;
+      colors[i * 3 + 1] = occ * tip;
+      colors[i * 3 + 2] = occ * 0.95;
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.scale(1, 0.9, 1);
+    geo.computeBoundingSphere();
+    return geo;
+  }
+
   _buildTrees(m, col) {
     const n = this.trees.length;
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4a3626, roughness: 1 });
-    const trunk = new THREE.CylinderGeometry(0.22, 0.35, 5, 6);
-    trunk.translate(0, 2.5, 0);
-    const trunks = new THREE.InstancedMesh(trunk, trunkMat, n);
-    const crownGeo = new THREE.IcosahedronGeometry(3.2, 1);
-    crownGeo.scale(1, 1.15, 1);
-    const crowns = new THREE.InstancedMesh(crownGeo, createFoliageMaterial(), n * 2);
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x3d2e22, roughness: 0.95 });
+    const trunk = new THREE.CylinderGeometry(0.16, 0.34, 5.2, 7);
+    trunk.translate(0, 2.6, 0);
+    const br1 = new THREE.CylinderGeometry(0.06, 0.12, 2.4, 5);
+    br1.translate(0, 1.2, 0);
+    br1.rotateZ(0.7);
+    br1.translate(0, 3.6, 0);
+    const br2 = new THREE.CylinderGeometry(0.05, 0.11, 2.2, 5);
+    br2.translate(0, 1.1, 0);
+    br2.rotateX(-0.75);
+    br2.translate(0, 3.2, 0);
+    const trunks = new THREE.InstancedMesh(mergeGeos([trunk, br1, br2]), trunkMat, n);
+    const crownGeo = this._treeCrownGeometry(5);
+    const crowns = new THREE.InstancedMesh(crownGeo, createFoliageMaterial(), n);
     const rng = mulberry32(77);
     const q = new THREE.Quaternion(), s = new THREE.Vector3(), v = new THREE.Vector3();
+    const pits = [];
     this.trees.forEach((t, i) => {
-      const y = SIDEWALK_H;
+      const y = t.park ? SIDEWALK_H + 0.02 : SIDEWALK_H;
       q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rng() * 6.28);
       s.setScalar(t.s);
       v.set(t.x, y, t.z);
       m.compose(v, q, s);
       trunks.setMatrixAt(i, m);
-      for (let k = 0; k < 2; k++) {
-        const ks = t.s * (k === 0 ? 1 : 0.7);
-        s.set(ks, ks, ks);
-        v.set(t.x + (k ? (rng() - 0.5) * 2 : 0), y + 6.5 * t.s + k * 2.2 * t.s, t.z + (k ? (rng() - 0.5) * 2 : 0));
-        m.compose(v, q, s);
-        crowns.setMatrixAt(i * 2 + k, m);
-        const hue = 0.22 + rng() * 0.08;
-        col.setHSL(hue, 0.45 + rng() * 0.2, 0.22 + rng() * 0.1);
-        if (rng() < 0.08) col.setHSL(0.07 + rng() * 0.04, 0.6, 0.35); // autumn accents
-        crowns.setColorAt(i * 2 + k, col);
-      }
+      const ks = t.s * (0.9 + rng() * 0.25);
+      s.set(ks * (0.9 + rng() * 0.2), ks * (0.85 + rng() * 0.3), ks * (0.9 + rng() * 0.2));
+      v.set(t.x, y + 6.6 * t.s, t.z);
+      m.compose(v, q, s);
+      crowns.setMatrixAt(i, m);
+      const hue = 0.2 + rng() * 0.1;
+      col.setHSL(hue, 0.3 + rng() * 0.18, 0.15 + rng() * 0.07);
+      if (rng() < 0.07) col.setHSL(0.06 + rng() * 0.05, 0.5, 0.26); // autumn accents
+      crowns.setColorAt(i, col);
       if (t.park) this.addBox(new Box(t.x - 0.4, 0, t.z - 0.4, t.x + 0.4, 5 * t.s, t.z + 0.4, 'prop'));
+      else pits.push(t);
     });
     trunks.castShadow = crowns.castShadow = true;
-    crowns.receiveShadow = true;
+    trunks.receiveShadow = crowns.receiveShadow = true;
     this.group.add(trunks, crowns);
+    if (pits.length) {
+      const pitGeo = new THREE.BoxGeometry(1.6, 0.04, 1.6);
+      const pitMat = new THREE.MeshStandardMaterial({ color: 0x2a2119, roughness: 1 });
+      const pitMesh = new THREE.InstancedMesh(pitGeo, pitMat, pits.length);
+      pits.forEach((t, i) => {
+        m.makeTranslation(t.x, SIDEWALK_H + 0.005, t.z);
+        pitMesh.setMatrixAt(i, m);
+      });
+      pitMesh.receiveShadow = true;
+      this.group.add(pitMesh);
+    }
   }
 
   _buildDocks(m, col) {
@@ -1435,6 +1636,16 @@ export class City {
     }
     return null;
   }
+}
+
+/** Frame of a box face: at(u, out) gives the world xz of a point u metres along the face, out metres outward. */
+function faceFrame(b, face) {
+  let ox, oz, tx, tz, nx, nz, width;
+  if (face === 'pz') { ox = b.minX; oz = b.maxZ; tx = 1; tz = 0; nx = 0; nz = 1; width = b.maxX - b.minX; }
+  else if (face === 'nz') { ox = b.maxX; oz = b.minZ; tx = -1; tz = 0; nx = 0; nz = -1; width = b.maxX - b.minX; }
+  else if (face === 'px') { ox = b.maxX; oz = b.maxZ; tx = 0; tz = -1; nx = 1; nz = 0; width = b.maxZ - b.minZ; }
+  else { ox = b.minX; oz = b.minZ; tx = 0; tz = 1; nx = -1; nz = 0; width = b.maxZ - b.minZ; }
+  return { width, n: [nx, nz], rot: Math.atan2(nx, nz), at: (u, out) => [ox + tx * u + nx * out, oz + tz * u + nz * out] };
 }
 
 function rayBox(o, inv, b, maxDist) {

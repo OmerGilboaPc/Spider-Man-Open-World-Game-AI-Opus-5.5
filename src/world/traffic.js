@@ -95,6 +95,7 @@ export class Traffic {
 
   update(dt) {
     this.lightT += dt;
+    this.game.city.signals?.set(this.lightState('z'), this.lightState('x'));
     const player = this.game.player;
     const p = player.pos;
     // group by lane for following

@@ -1,8 +1,8 @@
 import * as THREE from 'three';
+import './render/atmosphere.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { ScenePass, FinalPass } from './render/pipeline.js';
 import { Input } from './core/input.js';
 import { Audio } from './core/audio.js';
 import { Particles } from './core/fx.js';
@@ -20,10 +20,12 @@ import { HUD } from './ui/hud.js';
 import { clamp } from './core/utils.js';
 
 const QUALITY = {
-  High: { pr: 1.5, shadow: 2048, bloom: true, shadows: true },
-  Medium: { pr: 1, shadow: 1024, bloom: true, shadows: true },
-  Low: { pr: 0.75, shadow: 512, bloom: false, shadows: false },
+  High: { pr: 1.5, shadow: 4096, extent: 170, bloom: true, shadows: true, ao: 12 },
+  Medium: { pr: 1, shadow: 2048, extent: 140, bloom: true, shadows: true, ao: 8 },
+  Low: { pr: 0.75, shadow: 1024, extent: 110, bloom: false, shadows: false, ao: 0 },
 };
+const _sunP = new THREE.Vector3();
+const _camF = new THREE.Vector3();
 const nextFrame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
 
 class Game {
@@ -40,8 +42,8 @@ class Game {
     this.renderer.setSize(innerWidth, innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.8;
+    // tone mapping and colour grading happen in the FinalPass
+    this.renderer.toneMapping = THREE.NoToneMapping;
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.25, 9000);
 
@@ -138,12 +140,14 @@ class Game {
 
   _setupComposer() {
     const size = new THREE.Vector2(innerWidth, innerHeight);
-    const rt = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: 4 });
+    const rt = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType });
     this.composer = new EffectComposer(this.renderer, rt);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.45, 0.4, 1.05);
+    this.scenePass = new ScenePass(this.scene, this.camera);
+    this.composer.addPass(this.scenePass);
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.3, 0.55, 1.2);
     this.composer.addPass(this.bloom);
-    this.composer.addPass(new OutputPass());
+    this.finalPass = new FinalPass(this.scenePass.depthTexture);
+    this.composer.addPass(this.finalPass);
   }
 
   setQuality(q) {
@@ -154,6 +158,9 @@ class Game {
     this.renderer.setPixelRatio(pr);
     this.composer.setPixelRatio(pr);
     this.bloom.enabled = Q.bloom;
+    this.scenePass.aoEnabled = Q.ao > 0;
+    this.scenePass.aoSamples = Q.ao;
+    this.env.setShadowExtent(Q.extent);
     this.renderer.shadowMap.enabled = Q.shadows;
     this.env.sun.castShadow = Q.shadows;
     if (this.env.sun.shadow.mapSize.x !== Q.shadow) {
@@ -315,6 +322,12 @@ class Game {
       this.composer.render();
       return;
     }
+    if (this.mode === 'debugcam') {
+      // fixed camera for screenshots / photo comparisons (set from the console)
+      this._worldUpdate(dt, false);
+      this.composer.render();
+      return;
+    }
     if (this.mode !== 'play') return;
 
     // menus
@@ -395,9 +408,7 @@ class Game {
 
   _worldUpdate(dt, playing) {
     worldUniforms.uTime.value += dt;
-    this.bloom.strength = 0.12 + 0.45 * worldUniforms.uNight.value;
-    this.bloom.threshold = 1.1 - 0.25 * worldUniforms.uNight.value;
-    const focus = playing ? this.player.pos : this.city.auroraPos;
+    const focus = playing ? this.player.pos : this.debugFocus || this.city.auroraPos;
     if (!this.paused) this.env.update(dt, focus);
     this.city.update(dt, worldUniforms.uTime.value, this.env.hours);
     this.city.setNight(worldUniforms.uNight.value);
@@ -405,7 +416,44 @@ class Game {
     this.peds.update(dt);
     this.ambient.update(dt);
     this.fx.update(dt, this.renderer.domElement.height);
+    this._updatePost(dt, playing);
   }
+
+  _updatePost(dt, playing) {
+    const n = worldUniforms.uNight.value;
+    const env = this.env;
+    this.bloom.strength = 0.16 + 0.5 * n;
+    this.bloom.threshold = 1.5 - 0.65 * n;
+    this.bloom.radius = 0.55;
+    const u = this.finalPass.uniforms;
+    u.uTime.value = worldUniforms.uTime.value;
+    u.uExposure.value = env.exposure;
+    // speed blur while swinging / diving fast
+    let sp = 0;
+    if (playing && this.player && this.player.state !== 'ground') sp = clamp((this.player.speed - 26) / 40, 0, 1) * 0.85;
+    u.uSpeed.value += (sp - u.uSpeed.value) * Math.min(1, dt * 4);
+    const slow = this.slowmoT > 0 ? 1 : 0;
+    u.uDesat.value += (slow * 0.55 - u.uDesat.value) * Math.min(1, dt * 8);
+    // sun position on screen for glare and lens flare
+    const sd = env.sunDir;
+    this.camera.getWorldDirection(_camF);
+    _sunP.copy(this.camera.position).addScaledVector(sd, 1000).project(this.camera);
+    const front = _camF.dot(sd) > 0.05 && Math.abs(_sunP.x) < 1.3 && Math.abs(_sunP.y) < 1.3;
+    u.uSun.value.set(_sunP.x * 0.5 + 0.5, _sunP.y * 0.5 + 0.5, front ? smoothstep01((sd.y + 0.03) / 0.12) : 0);
+    u.uSunCol.value.copy(env.k.sun).multiplyScalar(0.22 * Math.min(1.5, env.k.sunI));
+    // colour grade: teal shadows / warm highlights by day, cool and crisp at night
+    const g = 1 - n;
+    u.uLift.value.set(0.005 * n, 0.012 * g + 0.012 * n, 0.03 * g + 0.045 * n);
+    u.uGain.value.set(1.02 * g + 0.97 * n, 1.0 * g + 0.99 * n, 0.98 * g + 1.05 * n);
+    u.uGamma.value.set(1.0, 1.0, 1.0);
+    u.uSat.value = 1.14 * g + 1.12 * n;
+    u.uContrast.value = 1.06 * g + 1.1 * n;
+  }
+}
+
+function smoothstep01(x) {
+  const t = clamp(x, 0, 1);
+  return t * t * (3 - 2 * t);
 }
 
 const game = new Game();

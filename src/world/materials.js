@@ -5,141 +5,9 @@ export const worldUniforms = {
   uNight: { value: 0 },
   uTime: { value: 0 },
   uWind: { value: 1 },
+  uInterior: { value: 0.3 }, // daylight level inside rooms seen through windows
+  uSunDir: { value: new THREE.Vector3(0, 1, 0) }, // main light direction (sun or moon), world space
 };
-
-/**
- * Facade material: windows, glass, storefronts and night lighting are computed
- * procedurally from world position, so thousands of buildings share one material.
- * Per-instance attribute aStyle = (floorHeight, columnWidth, type, seed).
- */
-export function createBuildingMaterial() {
-  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, metalness: 0.0, envMapIntensity: 1.0 });
-  mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uNight = worldUniforms.uNight;
-    shader.uniforms.uTime = worldUniforms.uTime;
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        attribute vec4 aStyle;
-        varying vec4 vStyle;
-        varying vec3 vWPos;
-        varying vec3 vWNorm;`
-      )
-      .replace(
-        '#include <project_vertex>',
-        `#include <project_vertex>
-        vec4 bwp = vec4(transformed, 1.0);
-        vec3 bwn = normal;
-        #ifdef USE_INSTANCING
-          bwp = instanceMatrix * bwp;
-          bwn = mat3(instanceMatrix) * bwn;
-        #endif
-        bwp = modelMatrix * bwp;
-        vWPos = bwp.xyz;
-        vWNorm = normalize(mat3(modelMatrix) * bwn);
-        vStyle = aStyle;`
-      );
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        uniform float uNight;
-        uniform float uTime;
-        varying vec4 vStyle;
-        varying vec3 vWPos;
-        varying vec3 vWNorm;
-        float bh21(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
-        float bwin = 0.0;
-        float blit = 0.0;
-        vec3 blitCol = vec3(0.0);
-        float broof = 0.0;`
-      )
-      .replace(
-        '#include <color_fragment>',
-        `#include <color_fragment>
-        {
-          vec3 N = normalize(vWNorm);
-          broof = step(0.5, N.y);
-          float bottom = step(0.5, -N.y);
-          float fu = abs(N.x) > 0.5 ? vWPos.z : vWPos.x;
-          float fv = vWPos.y;
-          float floorH = vStyle.x;
-          float colW = vStyle.y;
-          float type = vStyle.z;
-          float seed = vStyle.w;
-          vec2 cell = vec2(fu / colW, fv / floorH);
-          vec2 id = floor(cell);
-          vec2 f = fract(cell);
-          vec2 wmin = vec2(0.22, 0.3);
-          vec2 wmax = vec2(0.78, 0.86);
-          float cover = 0.3;
-          if (type < 0.5) { wmin = vec2(0.2, 0.28); wmax = vec2(0.8, 0.86); cover = 0.35; }
-          else if (type < 1.5) { wmin = vec2(0.05, 0.08); wmax = vec2(0.95, 0.96); cover = 0.8; }
-          else if (type < 2.5) { wmin = vec2(-0.1, 0.32); wmax = vec2(1.1, 0.86); cover = 0.55; }
-          else if (type < 3.5) { wmin = vec2(0.3, 0.3); wmax = vec2(0.7, 0.8); cover = 0.2; }
-          else if (type < 4.5) { wmin = vec2(2.0); wmax = vec2(2.0); cover = 0.0; }
-          else { wmin = vec2(0.12, 0.55); wmax = vec2(0.88, 0.85); cover = 0.22; }
-          vec2 aa = fwidth(cell) * 1.1 + 0.001;
-          float wx = smoothstep(wmin.x - aa.x, wmin.x + aa.x, f.x) * (1.0 - smoothstep(wmax.x - aa.x, wmax.x + aa.x, f.x));
-          float wy = smoothstep(wmin.y - aa.y, wmin.y + aa.y, f.y) * (1.0 - smoothstep(wmax.y - aa.y, wmax.y + aa.y, f.y));
-          float win = wx * wy;
-          float far = smoothstep(0.18, 0.5, max(aa.x, aa.y));
-          win = mix(win, cover, far);
-          // storefronts at street level
-          float store = 0.0;
-          if (fv < 4.4 && vWPos.y > 0.6 && type < 4.5) {
-            float sf = fract(fu / 3.2);
-            store = smoothstep(0.06, 0.1, sf) * (1.0 - smoothstep(0.9, 0.94, sf)) * smoothstep(0.7, 0.9, fv) * (1.0 - smoothstep(3.6, 3.8, fv));
-            win = store;
-            id = vec2(floor(fu / 3.2), -7.0);
-          }
-          win *= (1.0 - broof) * (1.0 - bottom);
-          bwin = win;
-          float rnd = bh21(id + seed * 37.17 + N.xz * 13.1);
-          float litFrac = 0.06 + 0.32 * uNight;
-          float lit = step(1.0 - litFrac, rnd);
-          if (store > 0.01) lit = step(0.25, rnd) * smoothstep(0.1, 0.6, uNight + 0.15);
-          float tint = bh21(id * 1.7 + seed);
-          blitCol = mix(vec3(1.0, 0.72, 0.42), vec3(0.78, 0.88, 1.0), step(0.62, tint));
-          blitCol = mix(blitCol, vec3(1.0, 0.9, 0.7), step(0.85, tint));
-          blit = lit * (0.55 + 0.45 * bh21(id + 3.3));
-          blit = mix(blit, litFrac * 0.75, far);
-          // walls: per-floor variation and grime near street level
-          float fl = bh21(vec2(id.y, seed));
-          vec3 wall = diffuseColor.rgb * (0.88 + 0.16 * fl);
-          wall *= mix(0.62, 1.0, smoothstep(0.0, 14.0, fv));
-          if (type > 0.5 && type < 1.5) wall *= 0.85;
-          vec3 glass = mix(vec3(0.05, 0.08, 0.11), vec3(0.12, 0.17, 0.2), fract(seed * 7.13));
-          glass = mix(glass, vec3(0.16, 0.13, 0.1), step(0.82, fract(seed * 3.7)));
-          vec3 col = mix(wall, glass, win);
-          // roofs: tar/gravel with tile grid
-          vec2 rt = fract(vWPos.xz / 4.0);
-          float tile = smoothstep(0.0, 0.04, rt.x) * smoothstep(0.0, 0.04, rt.y);
-          vec3 roofCol = vec3(0.22, 0.22, 0.23) * (0.85 + 0.15 * tile) * (0.9 + 0.2 * bh21(floor(vWPos.xz / 4.0)));
-          col = mix(col, roofCol, broof);
-          diffuseColor.rgb = col;
-        }`
-      )
-      .replace(
-        '#include <roughnessmap_fragment>',
-        `#include <roughnessmap_fragment>
-        roughnessFactor = mix(roughnessFactor, 0.1, bwin);`
-      )
-      .replace(
-        '#include <metalnessmap_fragment>',
-        `#include <metalnessmap_fragment>
-        metalnessFactor = mix(metalnessFactor, 0.6, bwin * (1.0 - blit * uNight));`
-      )
-      .replace(
-        '#include <emissivemap_fragment>',
-        `#include <emissivemap_fragment>
-        totalEmissiveRadiance += blitCol * bwin * blit * (0.03 + uNight * 1.1);`
-      );
-  };
-  mat.customProgramCacheKey = () => 'building-v1';
-  return mat;
-}
 
 /** Simple standard material with an emissive glow that ramps up at night. */
 export function createNightGlowMaterial(color, dayIntensity = 0.0, nightIntensity = 3.0, blink = false) {
@@ -163,9 +31,15 @@ export function createNightGlowMaterial(color, dayIntensity = 0.0, nightIntensit
 
 /** Foliage material with wind sway in the vertex shader. */
 export function createFoliageMaterial() {
-  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true });
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82, vertexColors: true });
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = worldUniforms.uTime;
+    shader.uniforms.uSunDir = worldUniforms.uSunDir;
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform vec3 uSunDir;')
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        // light bleeding through the leaves when back-lit
+        totalEmissiveRadiance += diffuseColor.rgb * vec3(0.55, 0.7, 0.25) * 0.12 * max(uSunDir.y, 0.0);`);
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nuniform float uTime;')
       .replace(
@@ -182,13 +56,13 @@ export function createFoliageMaterial() {
         }`
       );
   };
-  mat.customProgramCacheKey = () => 'foliage-v1';
+  mat.customProgramCacheKey = () => 'foliage-v2';
   return mat;
 }
 
-/** Road surface: asphalt with lane markings and crosswalks, computed from world position. */
+/** Road surface: asphalt with aggregate, cracks, repairs, markings, manholes, gutters and puddles. */
 export function createRoadMaterial(pitch, half, streetHalf) {
-  const mat = new THREE.MeshStandardMaterial({ color: 0x2b2c2f, roughness: 0.92, metalness: 0.0 });
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0.0 });
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uNight = worldUniforms.uNight;
     shader.vertexShader = shader.vertexShader
@@ -200,10 +74,14 @@ export function createRoadMaterial(pitch, half, streetHalf) {
         `#include <common>
         varying vec3 vRWPos;
         uniform float uNight;
-        float rh(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+        float rh(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
         float rn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
           return mix(mix(rh(i),rh(i+vec2(1,0)),f.x), mix(rh(i+vec2(0,1)),rh(i+vec2(1,1)),f.x), f.y); }
-        float roadWet = 0.0;`
+        float roadWet = 0.0;
+        float roadRough = 0.88;
+        float roadMetal = 0.0;
+        float roadAO = 1.0;
+        vec2 roadBump = vec2(0.0);`
       )
       .replace(
         '#include <color_fragment>',
@@ -212,54 +90,151 @@ export function createRoadMaterial(pitch, half, streetHalf) {
           float P = ${pitch.toFixed(1)};
           float H = ${half.toFixed(1)};
           float SH = ${streetHalf.toFixed(1)};
-          vec2 q = vRWPos.xz + H;
+          vec2 wp = vRWPos.xz;
+          vec2 q = wp + H;
           vec2 m = mod(q + P * 0.5, P) - P * 0.5;
           vec2 am = abs(m);
-          vec3 col = diffuseColor.rgb;
-          float n = rn(vRWPos.xz * 0.15) * 0.6 + rn(vRWPos.xz * 1.3) * 0.4;
-          col *= 0.8 + 0.35 * n;
-          float rpatch = smoothstep(0.62, 0.66, rn(vRWPos.xz * 0.05 + 7.0));
-          col = mix(col, col * 0.75, rpatch);
-          vec3 white = vec3(0.85);
-          vec3 yellow = vec3(0.85, 0.65, 0.15);
-          float paint = 0.0; vec3 pc = white;
+          float dist = length(wp - cameraPosition.xz);
+          float near = 1.0 - smoothstep(30.0, 160.0, dist);
           bool inter = am.x < SH && am.y < SH;
-          // N-S road (constant x)
-          if (am.x < SH && !inter) {
-            float c = step(0.12, am.x) * (1.0 - step(0.42, am.x));
-            if (c > 0.0) { paint = c; pc = yellow; }
-            float lane = (1.0 - step(0.15, abs(am.x - 6.0))) * step(0.5, fract(q.y / 6.0));
-            paint = max(paint, lane);
-            float cw = step(SH + 0.8, am.y) * (1.0 - step(SH + 4.5, am.y)) * step(0.5, fract(m.x / 1.3));
-            paint = max(paint, cw);
-            float stop = step(SH + 5.2, am.y) * (1.0 - step(SH + 5.6, am.y)) * step(0.0, m.x * sign(m.y));
-            paint = max(paint, stop);
+          bool nsRoad = am.x < SH && !inter;
+          float across = nsRoad ? am.x : am.y;      // distance from the road centre line
+          float along = nsRoad ? q.y : q.x;
+          // asphalt aggregate
+          float n = rn(wp * 0.11) * 0.45 + rn(wp * 0.9) * 0.3 + rn(wp * 7.0) * 0.25 * near;
+          vec3 col = vec3(0.085, 0.087, 0.092) * (0.72 + 0.6 * n);
+          // repaired patches and trench cuts
+          vec2 pc = floor(wp / vec2(7.0, 5.0));
+          float pr = rh(pc + 3.1);
+          vec2 pf = fract(wp / vec2(7.0, 5.0));
+          float patchm = step(0.82, pr) * step(0.1, pf.x) * step(pf.x, 0.75 + 0.2 * rh(pc)) * step(0.15, pf.y) * step(pf.y, 0.85);
+          col = mix(col, col * (pr > 0.91 ? 1.35 : 0.72), patchm);
+          float trench = (1.0 - smoothstep(0.0, 0.35, abs(across - 2.2 - 6.0 * rh(vec2(floor(along / 60.0), 9.0))))) * step(0.7, rh(vec2(floor(along / 60.0), 2.0)));
+          col = mix(col, vec3(0.06), trench * 0.7);
+          // cracks
+          float cr = abs(rn(wp * 0.35 + 11.0) - 0.5);
+          float crack = (1.0 - smoothstep(0.0, 0.025, cr)) * smoothstep(0.55, 0.75, rn(wp * 0.06 + 3.0)) * near;
+          col *= 1.0 - crack * 0.55;
+          // oil / tyre wear along lane centres
+          if (!inter) {
+            float laneC = min(abs(across - 3.0), abs(across - 8.8));
+            col *= 1.0 - 0.22 * (1.0 - smoothstep(0.0, 1.4, laneC)) * (0.5 + 0.5 * rn(vec2(along * 0.15, across)));
           }
-          // E-W road (constant z)
-          if (am.y < SH && !inter) {
-            float c = step(0.12, am.y) * (1.0 - step(0.42, am.y));
-            if (c > 0.0) { paint = c; pc = yellow; }
-            float lane = (1.0 - step(0.15, abs(am.y - 6.0))) * step(0.5, fract(q.x / 6.0));
+          // lane markings
+          vec3 white = vec3(0.78, 0.78, 0.74);
+          vec3 yellow = vec3(0.82, 0.6, 0.12);
+          float paint = 0.0; vec3 pcol = white;
+          if (!inter) {
+            float c2 = (1.0 - step(0.1, abs(across - 0.22))) ;
+            if (c2 > 0.0) { paint = c2; pcol = yellow; }
+            float lane = (1.0 - step(0.12, abs(across - 6.0))) * step(0.55, fract(along / 9.0));
             paint = max(paint, lane);
-            float cw = step(SH + 0.8, am.x) * (1.0 - step(SH + 4.5, am.x)) * step(0.5, fract(m.y / 1.3));
+            float edge = 1.0 - step(0.1, abs(across - (SH - 0.6)));
+            paint = max(paint, edge);
+            // crosswalk zebra + stop line
+            float dInt = nsRoad ? am.y : am.x;
+            float cw = step(SH + 0.8, dInt) * (1.0 - step(SH + 4.3, dInt)) * step(0.45, fract((nsRoad ? m.x : m.y) / 1.2)) * step(across, SH - 0.4);
             paint = max(paint, cw);
+            float stopL = step(SH + 5.0, dInt) * (1.0 - step(SH + 5.45, dInt)) * step(0.3, across) * step(across, SH - 0.4) * step(0.0, (nsRoad ? m.x * sign(m.y) : -m.y * sign(m.x)));
+            paint = max(paint, stopL);
+            // turn arrows near the stop line
+            float ap = dInt - (SH + 9.0);
+            float arrow = step(abs(across - 3.0), 0.12) * step(0.0, ap) * step(ap, 2.2) + step(abs(across - 3.0), 0.12 + max(0.0, 0.5 - ap * 0.6)) * step(ap, 0.8) * step(-0.0, ap);
+            paint = max(paint, clamp(arrow, 0.0, 1.0) * step(0.0, (nsRoad ? m.x * sign(m.y) : -m.y * sign(m.x))));
+          } else {
+            // intersection box: subtle darker centre and worn plates
+            col *= 0.92 + 0.08 * rn(wp * 0.5);
           }
-          paint *= 0.75 + 0.25 * rn(vRWPos.xz * 2.0);
-          col = mix(col, pc, paint * 0.85);
-          // tire wear darkening in lanes
-          float lanePos = am.x < SH ? am.x : am.y;
-          col *= 1.0 - 0.12 * (1.0 - smoothstep(0.0, 1.2, abs(lanePos - 3.0))) * (inter ? 0.0 : 1.0);
+          float wear = smoothstep(0.25, 0.7, rn(wp * vec2(1.7, 0.6)) * 0.6 + rn(wp * 6.0) * 0.4);
+          paint *= mix(0.35, 1.0, wear);
+          col = mix(col, pcol, paint * 0.9);
+          // manholes in the lanes
+          if (!inter) {
+            vec2 mh = vec2(across - 4.2, mod(along + 13.0 * rh(vec2(floor((along + 20.0) / 40.0), 1.0)), 40.0) - 20.0);
+            float r = length(mh);
+            float lid = 1.0 - smoothstep(0.42, 0.46, r);
+            float ring = (1.0 - smoothstep(0.0, 0.04, abs(r - 0.44)));
+            float grid = step(0.5, fract((mh.x + mh.y) * 6.0)) * 0.3 + 0.7;
+            col = mix(col, vec3(0.06, 0.055, 0.05) * grid, lid);
+            col = mix(col, vec3(0.03), ring);
+            roadMetal = lid * 0.6;
+            roadRough = mix(roadRough, 0.5, lid);
+            roadBump += normalize(mh + 1e-4) * ring * 0.5;
+          }
+          // gutter along the curb + curb ambient occlusion
+          float toCurb = SH - across;
+          if (!inter) {
+            col = mix(col, col * 0.75, 1.0 - smoothstep(0.0, 0.5, toCurb));
+            roadAO = mix(0.55, 1.0, smoothstep(0.0, 0.7, toCurb));
+          }
           diffuseColor.rgb = col;
-          roadWet = uNight * 0.5 * smoothstep(0.4, 0.8, rn(vRWPos.xz * 0.08 + 3.0));
+          // puddles: always a few, more at night
+          float pud = smoothstep(0.62, 0.72, rn(wp * 0.07 + 3.0) * 0.7 + rn(wp * 0.4) * 0.3);
+          pud = max(pud, (1.0 - smoothstep(0.0, 0.6, toCurb)) * 0.8 * step(0.0, toCurb) * (inter ? 0.0 : 1.0));
+          roadWet = pud * (0.55 + 0.45 * uNight);
+          diffuseColor.rgb *= 1.0 - roadWet * 0.35;
+          roadRough = mix(roadRough, 0.06, roadWet);
+          // micro bump from the aggregate (near only)
+          float b0 = rn(wp * 3.0), bx = rn(wp * 3.0 + vec2(0.05, 0.0)), bz = rn(wp * 3.0 + vec2(0.0, 0.05));
+          roadBump += vec2(b0 - bx, b0 - bz) * 3.0 * near * (1.0 - roadWet);
         }`
       )
-      .replace(
-        '#include <roughnessmap_fragment>',
-        `#include <roughnessmap_fragment>
-        roughnessFactor = mix(roughnessFactor, 0.25, roadWet);`
-      );
+      .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize((viewMatrix * vec4(normalize(vec3(roadBump.x, 1.0, roadBump.y)), 0.0)).xyz);')
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = roadRough;')
+      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = roadMetal;')
+      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= roadAO;\nreflectedLight.directDiffuse *= mix(1.0, roadAO, 0.5);');
   };
-  mat.customProgramCacheKey = () => 'road-v1';
+  mat.customProgramCacheKey = () => 'road-v2';
+  return mat;
+}
+
+/** Sidewalk: concrete slabs, granite curbs, stains and wear, computed from world position. */
+export function createSidewalkMaterial(pitch, half, street, block) {
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 });
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uNight = worldUniforms.uNight;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vSWP;\nvarying vec3 vSWN;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvec4 swp = vec4(transformed,1.0);\n#ifdef USE_INSTANCING\nswp = instanceMatrix*swp;\n#endif\nvSWP = (modelMatrix*swp).xyz;\nvSWN = normal;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        varying vec3 vSWP;
+        varying vec3 vSWN;
+        uniform float uNight;
+        float sh(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+        float sn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+          return mix(mix(sh(i),sh(i+vec2(1,0)),f.x), mix(sh(i+vec2(0,1)),sh(i+vec2(1,1)),f.x), f.y); }
+        float swAO = 1.0;`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        {
+          vec2 bq = mod(vSWP.xz + ${half.toFixed(1)} - ${(street / 2).toFixed(1)}, ${pitch.toFixed(1)});
+          vec2 ed = min(bq, ${block.toFixed(1)} - bq);
+          float edge = min(ed.x, ed.y);
+          bool inGrid = abs(vSWP.x) < ${half.toFixed(1)} && abs(vSWP.z) < ${half.toFixed(1)};
+          if (!inGrid) edge = 3.0;
+          vec3 col = vec3(0.47, 0.46, 0.44);
+          vec2 sg = bq / 1.5;
+          vec2 sid = floor(sg), sf = fract(sg);
+          vec2 saa = fwidth(sg) + 1e-3;
+          float joint = 1.0 - smoothstep(0.0, 0.03 + saa.x, min(min(sf.x, 1.0 - sf.x), min(sf.y, 1.0 - sf.y)));
+          col *= 0.88 + 0.2 * sh(sid);
+          col *= 0.86 + 0.28 * sn(vSWP.xz * 0.35);
+          col *= 1.0 - joint * 0.35 * (1.0 - smoothstep(0.1, 0.4, saa.x));
+          // stains and gum spots
+          col *= 1.0 - smoothstep(0.6, 0.85, sn(vSWP.xz * 0.18 + 5.0)) * 0.25;
+          col *= 1.0 - step(0.985, sh(floor(vSWP.xz * 6.0))) * 0.5;
+          // granite curb
+          float curb = 1.0 - smoothstep(0.32, 0.36, edge);
+          vec3 granite = vec3(0.56, 0.56, 0.55) * (0.85 + 0.3 * sh(floor(vSWP.xz * 20.0)));
+          col = mix(col, granite, curb);
+          if (vSWN.y < 0.5) col = granite * 0.9;
+          // darker toward the buildings
+          swAO = mix(0.7, 1.0, smoothstep(5.2, 3.6, edge));
+          diffuseColor.rgb = col;
+        }`)
+      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= swAO;');
+  };
+  mat.customProgramCacheKey = () => 'sidewalk-v2';
   return mat;
 }
 

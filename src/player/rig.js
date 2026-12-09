@@ -1,64 +1,11 @@
 import * as THREE from 'three';
 import { worldUniforms } from '../world/materials.js';
+import { buildBodyGeometry, buildHeadGeometry, buildLensGeometry, createBodyMaterial } from './bodyMesh.js';
 
 // Procedural articulated humanoid. Faces +Z. Limbs hang along -Y.
 // Rotations: thigh/shoulder.x < 0 swings the limb forward. Left side is +X.
 
 const JOINTS = ['hips', 'spine', 'chest', 'neck', 'head', 'shL', 'elL', 'shR', 'elR', 'thL', 'knL', 'thR', 'knR'];
-
-let _suitTex = null;
-function suitTextures() {
-  if (_suitTex) return _suitTex;
-  const N = 512;
-  const c = document.createElement('canvas');
-  c.width = c.height = N;
-  const g = c.getContext('2d');
-  const grd = g.createLinearGradient(0, 0, 0, N);
-  grd.addColorStop(0, '#18213d');
-  grd.addColorStop(1, '#10172c');
-  g.fillStyle = grd;
-  g.fillRect(0, 0, N, N);
-  const e = document.createElement('canvas');
-  e.width = e.height = N;
-  const ge = e.getContext('2d');
-  ge.fillStyle = '#000';
-  ge.fillRect(0, 0, N, N);
-  // hex lattice
-  const r = 26;
-  const hw = Math.sqrt(3) * r;
-  const drawHex = (ctx, cx, cy) => {
-    ctx.beginPath();
-    for (let k = 0; k <= 6; k++) {
-      const a = (Math.PI / 3) * k + Math.PI / 6;
-      const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
-      k ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
-    }
-    ctx.stroke();
-  };
-  g.strokeStyle = 'rgba(70,95,150,0.55)';
-  g.lineWidth = 2.5;
-  ge.strokeStyle = '#33f0dc';
-  ge.lineWidth = 1.6;
-  let row = 0;
-  for (let y = -r; y < N + r; y += r * 1.5, row++) {
-    for (let x = -hw; x < N + hw; x += hw) {
-      const cx = x + (row % 2 ? hw / 2 : 0);
-      drawHex(g, cx, y);
-      // only some cells glow, in diagonal bands
-      if ((Math.floor(cx / hw) + row) % 5 === 0) drawHex(ge, cx, y);
-    }
-  }
-  const map = new THREE.CanvasTexture(c);
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.wrapS = map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(1.5, 1.5);
-  const emap = new THREE.CanvasTexture(e);
-  emap.colorSpace = THREE.SRGBColorSpace;
-  emap.wrapS = emap.wrapT = THREE.RepeatWrapping;
-  emap.repeat.set(1.5, 1.5);
-  _suitTex = { map, emap };
-  return _suitTex;
-}
 
 function nightBoost(mat, day, night) {
   mat.onBeforeCompile = (shader) => {
@@ -72,26 +19,27 @@ function nightBoost(mat, day, night) {
 }
 
 export function heroMaterials() {
-  const { map, emap } = suitTextures();
   return {
-    suit: nightBoost(new THREE.MeshStandardMaterial({ map, emissive: 0xffffff, emissiveMap: emap, emissiveIntensity: 1, roughness: 0.45, metalness: 0.25 }), 0.6, 1.1),
-    accent: new THREE.MeshStandardMaterial({ color: 0xd4621f, roughness: 0.35, metalness: 0.4 }),
-    dark: new THREE.MeshStandardMaterial({ color: 0x0b0f1a, roughness: 0.4, metalness: 0.5 }),
-    lens: nightBoost(new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xcffaff, emissiveIntensity: 1, roughness: 0.1 }), 0.6, 1.8),
+    suit: createBodyMaterial('hero'),
+    accent: new THREE.MeshStandardMaterial({ color: 0xd4621f, roughness: 0.32, metalness: 0.45 }),
+    dark: new THREE.MeshStandardMaterial({ color: 0x0b0f1a, roughness: 0.35, metalness: 0.55 }),
+    lens: nightBoost(new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xcffaff, emissiveIntensity: 1, roughness: 0.08, metalness: 0.2 }), 0.7, 1.8),
     glow: nightBoost(new THREE.MeshStandardMaterial({ color: 0x0a1a1a, emissive: 0x38f5e2, emissiveIntensity: 1, roughness: 0.3 }), 1.6, 3.5),
   };
 }
 
 export function thugMaterials(rng) {
-  const jackets = [0x3a3f47, 0x5a2a2a, 0x2a3a2a, 0x4a3a28, 0x222222, 0x39304a, 0x6a5a2a];
+  const jackets = [0x3a3f47, 0x5a2a2a, 0x2a3a2a, 0x4a3a28, 0x222222, 0x39304a, 0x6a5a2a, 0x2c3e55];
+  const pants = [0x23262c, 0x2e3440, 0x3b3328, 0x1a1a1d, 0x41464f];
   const skins = [0xc89a7a, 0x8a5a3c, 0x5a3a28, 0xe0b090, 0xa87050];
   const pick = (a) => a[Math.floor(rng() * a.length)];
+  const skin = pick(skins);
   return {
-    suit: new THREE.MeshStandardMaterial({ color: pick(jackets), roughness: 0.85 }),
+    suit: createBodyMaterial('thug', { jacket: pick(jackets), pants: pick(pants), skin }),
     accent: new THREE.MeshStandardMaterial({ color: 0x1b1d22, roughness: 0.9 }),
     dark: new THREE.MeshStandardMaterial({ color: 0x15161a, roughness: 0.8 }),
-    skin: new THREE.MeshStandardMaterial({ color: pick(skins), roughness: 0.7 }),
-    mask: new THREE.MeshStandardMaterial({ color: pick([0x111111, 0x7a1f1f, 0x1f2f5a, 0x333333]), roughness: 0.8 }),
+    skin: new THREE.MeshStandardMaterial({ color: skin, roughness: 0.65 }),
+    mask: new THREE.MeshStandardMaterial({ color: pick([0x111111, 0x7a1f1f, 0x1f2f5a, 0x333333]), roughness: 0.85 }),
   };
 }
 
@@ -104,9 +52,13 @@ export class Rig {
     this.body = new THREE.Group(); // allows flips / tilts independent of root
     this.root.add(this.body);
     this.j = {};
-    for (const n of JOINTS) this.j[n] = new THREE.Group();
+    for (const n of JOINTS) {
+      this.j[n] = new THREE.Bone();
+      this.j[n].name = n;
+    }
     const j = this.j;
-    const M = type === 'hero' ? heroMaterials() : thugMaterials(rng);
+    const hero = type === 'hero';
+    const M = hero ? heroMaterials() : thugMaterials(rng);
     this.mats = M;
     const add = (parent, geo, mat, x = 0, y = 0, z = 0, sx = 1, sy = 1, sz = 1) => {
       const m = new THREE.Mesh(geo, mat);
@@ -116,7 +68,6 @@ export class Rig {
       parent.add(m);
       return m;
     };
-    const skin = type === 'hero' ? M.suit : M.skin;
 
     this.body.add(j.hips);
     j.hips.position.y = 0.95;
@@ -127,91 +78,78 @@ export class Rig {
     j.neck.position.y = 0.3;
     j.neck.add(j.head);
     j.head.position.y = 0.08;
-
-    // torso
-    add(j.hips, capsule(0.13, 0.12), M.suit, 0, 0.02, 0, 1.25, 1, 0.85); // pelvis
-    add(j.spine, capsule(0.12, 0.16), M.suit, 0, 0.14, 0, 1.15, 1, 0.8); // abdomen
-    add(j.chest, capsule(0.16, 0.16), M.suit, 0, 0.1, 0, 1.3, 1, 0.82); // chest
-    add(j.neck, capsule(0.05, 0.05), type === 'hero' ? M.suit : M.skin, 0, 0.0, 0);
-    const head = add(j.head, new THREE.SphereGeometry(0.115, 20, 16), type === 'hero' ? M.suit : M.skin, 0, 0.1, 0.01, 0.95, 1.15, 1.02);
-    if (type === 'hero') {
-      // angular lenses
-      const lensGeo = new THREE.SphereGeometry(0.045, 12, 8);
-      for (const s of [-1, 1]) {
-        const l = add(j.head, lensGeo, M.lens, s * 0.045, 0.125, 0.095, 1.05, 0.55, 0.35);
-        l.rotation.z = s * 0.45;
-        l.rotation.y = s * 0.35;
-        l.castShadow = false;
-        const rim = add(j.head, lensGeo, M.dark, s * 0.047, 0.124, 0.092, 1.25, 0.72, 0.3);
-        rim.rotation.copy(l.rotation);
-        rim.castShadow = false;
-      }
-      // head crest line
-      add(j.head, new THREE.BoxGeometry(0.012, 0.12, 0.2), M.glow, 0, 0.2, 0.0).castShadow = false;
-      // chest emblem: woven wings chevron
-      const sh = new THREE.Shape();
-      sh.moveTo(0, -0.07);
-      sh.lineTo(0.15, 0.06);
-      sh.lineTo(0.1, 0.07);
-      sh.lineTo(0, -0.01);
-      sh.lineTo(-0.1, 0.07);
-      sh.lineTo(-0.15, 0.06);
-      sh.lineTo(0, -0.07);
-      const em = add(j.chest, new THREE.ShapeGeometry(sh), M.glow, 0, 0.14, 0.135);
-      em.rotation.x = -0.12;
-      em.castShadow = false;
-      const sh2 = new THREE.Shape();
-      sh2.moveTo(0, 0.02);
-      sh2.lineTo(0.05, 0.09);
-      sh2.lineTo(0, 0.12);
-      sh2.lineTo(-0.05, 0.09);
-      sh2.lineTo(0, 0.02);
-      const em2 = add(j.chest, new THREE.ShapeGeometry(sh2), M.glow, 0, 0.14, 0.137);
-      em2.rotation.x = -0.12;
-      em2.castShadow = false;
-      // orange side panels
-      for (const s of [-1, 1]) add(j.spine, capsule(0.03, 0.22), M.accent, s * 0.135, 0.17, 0, 1, 1, 1.4);
-      // belt
-      add(j.hips, new THREE.TorusGeometry(0.15, 0.018, 6, 20), M.dark, 0, 0.1, 0, 1.08, 0.85, 1).rotation.x = Math.PI / 2;
-    } else {
-      // beanie / mask
-      add(j.head, new THREE.SphereGeometry(0.122, 14, 10, 0, Math.PI * 2, 0, Math.PI / 2), M.mask, 0, 0.12, 0.0, 1, 1.0, 1.05);
-    }
-
-    // arms
-    const armSide = (s, sh, el) => {
+    for (const [s, sh, el] of [[1, j.shL, j.elL], [-1, j.shR, j.elR]]) {
       j.chest.add(sh);
       sh.position.set(s * 0.215, 0.19, 0);
-      add(sh, new THREE.SphereGeometry(0.07, 10, 8), M.suit, 0, 0, 0);
-      add(sh, capsule(0.055, 0.2), M.suit, 0, -0.14, 0);
       sh.add(el);
       el.position.y = -0.29;
-      add(el, capsule(0.048, 0.18), M.suit, 0, -0.12, 0);
-      add(el, capsule(0.054, 0.08), M.accent, 0, -0.18, 0); // gauntlet
-      add(el, new THREE.SphereGeometry(0.052, 10, 8), type === 'hero' ? M.dark : M.skin, 0, -0.3, 0.005, 0.9, 1.1, 0.75); // hand
-      if (type === 'hero') add(el, new THREE.CylinderGeometry(0.018, 0.018, 0.03, 8), M.glow, 0, -0.235, 0.05).rotation.x = Math.PI / 2;
+    }
+    for (const [s, th, kn] of [[1, j.thL, j.knL], [-1, j.thR, j.knR]]) {
+      j.hips.add(th);
+      th.position.set(s * 0.1, -0.02, 0);
+      th.add(kn);
+      kn.position.y = -0.43;
+    }
+
+    // continuous skinned body
+    const bodyGeo = buildBodyGeometry(hero ? { bulk: 1, belly: 0 } : { bulk: 1.06, belly: 0.012 + rng() * 0.02 });
+    const skinned = new THREE.SkinnedMesh(bodyGeo, M.suit);
+    skinned.castShadow = true;
+    skinned.receiveShadow = true;
+    skinned.frustumCulled = false;
+    this.body.add(skinned);
+    this.root.updateMatrixWorld(true);
+    skinned.bind(new THREE.Skeleton(JOINTS.map((n) => j[n])));
+    this.skinned = skinned;
+
+    // head
+    const head = add(j.head, buildHeadGeometry(), hero ? M.suit : M.skin, 0, 0, 0);
+    if (hero) {
+      for (const s of [1, -1]) {
+        const rim = add(j.head, buildLensGeometry(s, 0.42), M.dark, 0, 0.122, 0.111);
+        rim.rotation.set(-0.08, s * 0.32, 0);
+        rim.castShadow = false;
+        const l = add(j.head, buildLensGeometry(s, 0.2), M.lens, 0, 0.122, 0.115);
+        l.rotation.copy(rim.rotation);
+        l.castShadow = false;
+      }
+      // head crest fin
+      const crest = add(j.head, new THREE.BoxGeometry(0.008, 0.012, 0.17), M.glow, 0, 0.236, 0.005);
+      crest.rotation.x = -0.15;
+      crest.castShadow = false;
+    } else {
+      // beanie / balaclava
+      add(j.head, new THREE.SphereGeometry(0.118, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), M.mask, 0, 0.13, 0.004, 0.94, 1.08, 1.06);
+      add(j.head, new THREE.TorusGeometry(0.104, 0.014, 6, 20), M.mask, 0, 0.13, 0.004, 1, 1.05, 1).rotation.x = Math.PI / 2;
+      add(j.head, capsule(0.012, 0.02, 6), M.skin, 0, 0.09, 0.105); // nose
+    }
+
+    // hands (gloved mitt + thumb) and boots
+    const handSide = (s, el) => {
+      const handMat = hero ? M.dark : M.skin;
+      const palm = add(el, capsule(0.033, 0.05, 8), handMat, 0, -0.335, 0.006, 1.15, 1, 0.62);
+      palm.rotation.z = s * 0.05;
+      const thumb = add(el, capsule(0.013, 0.035, 6), handMat, s * -0.03, -0.31, 0.02);
+      thumb.rotation.set(0.4, 0, s * 0.6);
+      if (hero) {
+        const shooter = add(el, new THREE.CylinderGeometry(0.02, 0.022, 0.026, 12), M.accent, 0, -0.255, 0.035);
+        shooter.rotation.x = Math.PI / 2;
+        add(el, new THREE.CylinderGeometry(0.009, 0.009, 0.004, 10), M.glow, 0, -0.255, 0.05).rotation.x = Math.PI / 2;
+      }
       const hand = new THREE.Object3D();
-      hand.position.y = -0.31;
+      hand.position.y = -0.33;
       el.add(hand);
       return hand;
     };
-    this.handL = armSide(1, j.shL, j.elL);
-    this.handR = armSide(-1, j.shR, j.elR);
-
-    // legs
-    const legSide = (s, th, kn) => {
-      j.hips.add(th);
-      th.position.set(s * 0.1, -0.02, 0);
-      add(th, capsule(0.075, 0.28), M.suit, 0, -0.2, 0);
-      th.add(kn);
-      kn.position.y = -0.43;
-      add(kn, capsule(0.06, 0.28), M.suit, 0, -0.2, 0);
-      add(kn, capsule(0.065, 0.14), M.accent, 0, -0.33, 0.005); // boot cuff
-      const foot = add(kn, new THREE.BoxGeometry(0.1, 0.07, 0.24), type === 'hero' ? M.accent : M.dark, 0, -0.45, 0.05);
-      foot.geometry.translate(0, 0, 0);
-    };
-    legSide(1, j.thL, j.knL);
-    legSide(-1, j.thR, j.knR);
+    this.handL = handSide(1, j.elL);
+    this.handR = handSide(-1, j.elR);
+    for (const kn of [j.knL, j.knR]) {
+      const bootMat = hero ? M.accent : M.dark;
+      const foot = add(kn, capsule(0.043, 0.13, 10), bootMat, 0, -0.455, 0.04, 1.1, 1, 0.8);
+      foot.rotation.x = Math.PI / 2;
+      const sole = add(kn, new THREE.BoxGeometry(0.09, 0.018, 0.23), M.dark, 0, -0.493, 0.04);
+      sole.castShadow = false;
+    }
 
     if (scale !== 1) this.root.scale.setScalar(scale);
     this.headMesh = head;
