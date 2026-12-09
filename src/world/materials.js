@@ -90,6 +90,10 @@ export function createRoadMaterial(pitch, half, streetHalf) {
           vec4 a = texture(t, vec3(uv, L)), b = texture(t, vec3(uv2, L));
           return mix(a, b, k);
         }
+        // box-filtered line coverage over the pixel footprint fw: crisp up close, a faint average far away
+        float aline(float d, float hw, float fw) {
+          return (clamp(d + 0.5 * fw, -hw, hw) - clamp(d - 0.5 * fw, -hw, hw)) / fw;
+        }
         float roadRough = 0.88;
         float roadMetal = 0.0;
         float roadAO = 1.0;
@@ -112,6 +116,10 @@ export function createRoadMaterial(pitch, half, streetHalf) {
           bool nsRoad = am.x < SH && !inter;
           float across = nsRoad ? am.x : am.y;      // distance from the road centre line
           float along = nsRoad ? q.y : q.x;
+          // derivatives taken in uniform control flow, used by the markings below
+          float fwA = max(fwidth(across), 1e-4);
+          float fwL = max(fwidth(along), 1e-4);
+          float fwS = max(fwidth(nsRoad ? m.x : m.y), 1e-4);
           // asphalt aggregate
           float n = rn(wp * 0.11) * 0.45 + rn(wp * 0.9) * 0.3 + rn(wp * 7.0) * 0.25 * near;
           vec3 col = vec3(0.085, 0.087, 0.092) * (0.72 + 0.6 * n);
@@ -147,17 +155,17 @@ export function createRoadMaterial(pitch, half, streetHalf) {
           // lane markings
           vec3 white = vec3(0.78, 0.78, 0.74);
           vec3 yellow = vec3(0.82, 0.6, 0.12);
-          float paint = 0.0; vec3 pcol = white;
+          float paint = 0.0, yel = 0.0;
           if (!inter) {
-            float c2 = (1.0 - step(0.1, abs(across - 0.22))) ;
-            if (c2 > 0.0) { paint = c2; pcol = yellow; }
-            float lane = (1.0 - step(0.12, abs(across - 6.0))) * step(0.55, fract(along / 9.0));
+            float c2 = aline(abs(across - 0.22), 0.1, fwA);
+            yel = c2;
+            float lane = aline(abs(across - 6.0), 0.12, fwA) * mix(step(0.55, fract(along / 9.0)), 0.45, smoothstep(0.15, 0.5, fwL / 9.0));
             paint = max(paint, lane);
-            float edge = 1.0 - step(0.1, abs(across - (SH - 0.6)));
+            float edge = aline(abs(across - (SH - 0.6)), 0.1, fwA);
             paint = max(paint, edge);
             // crosswalk zebra + stop line
             float dInt = nsRoad ? am.y : am.x;
-            float cw = step(SH + 0.8, dInt) * (1.0 - step(SH + 4.3, dInt)) * step(0.45, fract((nsRoad ? m.x : m.y) / 1.2)) * step(across, SH - 0.4);
+            float cw = step(SH + 0.8, dInt) * (1.0 - step(SH + 4.3, dInt)) * mix(step(0.45, fract((nsRoad ? m.x : m.y) / 1.2)), 0.55, smoothstep(0.2, 0.6, fwS / 1.2)) * step(across, SH - 0.4);
             paint = max(paint, cw);
             float stopL = step(SH + 5.0, dInt) * (1.0 - step(SH + 5.45, dInt)) * step(0.3, across) * step(across, SH - 0.4) * step(0.0, (nsRoad ? m.x * sign(m.y) : -m.y * sign(m.x)));
             paint = max(paint, stopL);
@@ -171,7 +179,8 @@ export function createRoadMaterial(pitch, half, streetHalf) {
           }
           float wear = smoothstep(0.25, 0.7, rn(wp * vec2(1.7, 0.6)) * 0.6 + rn(wp * 6.0) * 0.4);
           paint *= mix(0.35, 1.0, wear);
-          col = mix(col, pcol, paint * 0.9);
+          col = mix(col, white, paint * 0.9);
+          col = mix(col, yellow, yel * mix(0.35, 1.0, wear) * 0.9);
           // manholes in the lanes
           if (!inter) {
             vec2 mh = vec2(across - 4.2, mod(along + 13.0 * rh(vec2(floor((along + 20.0) / 40.0), 1.0)), 40.0) - 20.0);
@@ -206,9 +215,9 @@ export function createRoadMaterial(pitch, half, streetHalf) {
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize((viewMatrix * vec4(normalize(vec3(roadBump.x, 1.0, roadBump.y)), 0.0)).xyz);')
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = roadRough;')
       .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = roadMetal;')
-      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= roadAO;\nreflectedLight.directDiffuse *= mix(1.0, roadAO, 0.5);');
+      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= roadAO;\nreflectedLight.directDiffuse *= mix(1.0, roadAO, 0.5);\nreflectedLight.indirectSpecular *= mix(0.3, 1.0, roadWet);');
   };
-  mat.customProgramCacheKey = () => 'road-v3';
+  mat.customProgramCacheKey = () => 'road-v4';
   return mat;
 }
 
@@ -280,7 +289,7 @@ export function createSidewalkMaterial(pitch, half, street, block) {
         }`)
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nif (vSWN.y > 0.5) normal = normalize((viewMatrix * vec4(normalize(vec3(swBump.x, 1.0, swBump.y)), 0.0)).xyz);')
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = swRough;')
-      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= swAO;');
+      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= swAO;\nreflectedLight.indirectSpecular *= 0.4;');
   };
   mat.customProgramCacheKey = () => 'sidewalk-v3';
   return mat;

@@ -8,7 +8,7 @@ import { Audio } from './core/audio.js';
 import { Particles } from './core/fx.js';
 import { worldUniforms } from './world/materials.js';
 import { City, DISTRICTS } from './world/city.js';
-import { loadFacadeTextures, loadGroundTextures } from './world/facadeTextures.js';
+import { loadFacadeTextures, loadGroundTextures, groundUniforms, facadeUniforms } from './world/facadeTextures.js';
 import { Environment } from './world/environment.js';
 import { Traffic } from './world/traffic.js';
 import { Pedestrians } from './world/pedestrians.js';
@@ -68,6 +68,7 @@ class Game {
     } catch (e) {
       console.warn('facade textures unavailable, using procedural facades', e);
     }
+    this.texUniforms = { ground: groundUniforms, facade: facadeUniforms };
     await setLoad(0.15, 'Raising New Harbor…');
     this.city = new City(this.scene);
     await setLoad(0.5, 'Painting the sky…');
@@ -467,7 +468,7 @@ class Game {
     // colour grade: teal shadows / warm highlights by day, cool and crisp at night
     const g = 1 - n;
     u.uLift.value.set(0.005 * n, 0.012 * g + 0.012 * n, 0.03 * g + 0.045 * n);
-    u.uGain.value.set(1.02 * g + 0.97 * n, 1.0 * g + 0.99 * n, 0.98 * g + 1.05 * n);
+    u.uGain.value.set(1.045 * g + 0.97 * n, 1.0 * g + 0.99 * n, 0.95 * g + 1.05 * n);
     u.uGamma.value.set(1.0, 1.0, 1.0);
     u.uSat.value = 1.14 * g + 1.12 * n;
     u.uContrast.value = 1.12 * g + 1.1 * n;

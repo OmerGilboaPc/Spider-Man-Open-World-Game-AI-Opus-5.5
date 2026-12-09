@@ -1157,9 +1157,20 @@ export class City {
 
     // seawall
     const wallMat = new THREE.MeshStandardMaterial({ color: 0x6d6a64, roughness: 0.95 });
-    const sw = new THREE.Mesh(new THREE.BoxGeometry(ISLAND * 2 + 4, 8, ISLAND * 2 + 4), wallMat);
-    sw.position.y = -4.02; // top just below the road surface
+    // The body sits well below the road so the two never fight for depth from altitude;
+    // a coping ring outside the road edge closes the gap at the shoreline.
+    const sw = new THREE.Mesh(new THREE.BoxGeometry(ISLAND * 2 + 4, 7.5, ISLAND * 2 + 4), wallMat);
+    sw.position.y = -4.25;
     this.group.add(sw);
+    const copeGeos = [];
+    for (const [x, z, w, d] of [[0, ISLAND + 1, ISLAND * 2 + 4, 2], [0, -ISLAND - 1, ISLAND * 2 + 4, 2], [ISLAND + 1, 0, 2, ISLAND * 2], [-ISLAND - 1, 0, 2, ISLAND * 2]]) {
+      const g = new THREE.BoxGeometry(w, 0.55, d);
+      g.translate(x, -0.27, z);
+      copeGeos.push(g);
+    }
+    const coping = new THREE.Mesh(mergeGeos(copeGeos), wallMat);
+    coping.receiveShadow = true;
+    this.group.add(coping);
 
     // mainland ground
     const landMat = new THREE.MeshStandardMaterial({ color: 0x55565a, roughness: 1 });

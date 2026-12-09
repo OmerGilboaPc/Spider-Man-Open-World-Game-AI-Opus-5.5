@@ -11,9 +11,9 @@ const KEYS = [
   [4.6, '#040919', '#20253f', '#7f9cff', 0.25, '#24345e', '#0c0d14', 0.5, 1.15, '#2a2f4e', '#0c0f1e', 1.0, 0.0],
   [5.7, '#1c2b58', '#d98466', '#ff9468', 0.5, '#5d6c9c', '#3a3134', 0.45, 1.0, '#f09a7c', '#4a3d5c', 1.25, 0.02],
   [7.0, '#3a6bb4', '#f1c7a0', '#ffcf9c', 1.6, '#8daedb', '#5b524a', 0.5, 0.85, '#fff0df', '#8a8ea8', 1.2, 0.072],
-  [9.5, '#2c6ac2', '#b7d3ee', '#fff0dc', 2.3, '#9cc0ea', '#625c55', 0.55, 0.78, '#ffffff', '#a4adc0', 0.95, 0.12],
-  [12.0, '#2864bf', '#b2d0ee', '#fff6ea', 2.5, '#a0c4ee', '#66605a', 0.55, 0.74, '#ffffff', '#a8b2c4', 0.9, 0.128],
-  [15.5, '#2b63ba', '#b9d2eb', '#ffeed8', 2.3, '#9ebfe6', '#655c54', 0.55, 0.76, '#fffaf0', '#a3a9bc', 0.95, 0.12],
+  [9.5, '#2c6ac2', '#b7d3ee', '#fff0dc', 2.7, '#bccbdc', '#998a76', 0.78, 0.78, '#ffffff', '#a4adc0', 0.95, 0.12],
+  [12.0, '#2864bf', '#b2d0ee', '#fff2e0', 2.9, '#bfcddd', '#9c8c78', 0.8, 0.74, '#ffffff', '#a8b2c4', 0.9, 0.128],
+  [15.5, '#2b63ba', '#b9d2eb', '#ffecd2', 2.7, '#bcc9da', '#9a8874', 0.78, 0.76, '#fffaf0', '#a3a9bc', 0.95, 0.12],
   [17.4, '#2c5eb0', '#e9c9a6', '#ffb466', 2.3, '#8fa8d4', '#5f4d42', 0.52, 0.8, '#ffd7a8', '#7c7290', 0.7, 0.096],
   [18.7, '#24428a', '#f79a62', '#ff7c3c', 1.5, '#6f78ae', '#4a3838', 0.46, 0.92, '#ff9d6a', '#5a4466', 0.85, 0.056],
   [19.6, '#141e48', '#a85a78', '#ff6a4a', 0.35, '#464c86', '#2a2430', 0.44, 1.05, '#c46c7c', '#2e2a48', 1.15, 0.02],
@@ -329,7 +329,7 @@ export class Environment {
     const h = this.hours;
     // sun path: rises ~6, sets ~19.5
     const dayT = (h - 6.2) / (19.6 - 6.2);
-    const elev = Math.sin(clamp(dayT, -0.3, 1.3) * Math.PI) * 58 * (Math.PI / 180);
+    const elev = Math.sin(clamp(dayT, -0.3, 1.3) * Math.PI) * 50 * (Math.PI / 180);
     const azim = lerp(-1.9, 1.6, dayT);
     this.sunDir.set(Math.cos(elev) * Math.sin(azim), Math.sin(elev), Math.cos(elev) * Math.cos(azim) * 0.6 - 0.4).normalize();
     const night = 1 - smoothstep(-0.12, 0.12, this.sunDir.y);
@@ -386,7 +386,7 @@ export class Environment {
       if (this.envRT) this.envRT.dispose();
       this.envRT = rt;
       this.scene.environment = rt.texture;
-      this.scene.environmentIntensity = lerp(0.9, 0.45, night);
+      this.scene.environmentIntensity = lerp(0.72, 0.45, night);
     }
   }
 

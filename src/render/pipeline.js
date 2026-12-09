@@ -283,8 +283,12 @@ void main() {
     vec2 px = 1.0 / uRes;
     vec3 n = texture2D(tDiffuse, uv + vec2(0.0, px.y)).rgb + texture2D(tDiffuse, uv - vec2(0.0, px.y)).rgb
            + texture2D(tDiffuse, uv + vec2(px.x, 0.0)).rgb + texture2D(tDiffuse, uv - vec2(px.x, 0.0)).rgb;
-    vec3 sharp = col + (col * 4.0 - n) * uSharpen * 0.25;
-    col = max(mix(col, sharp, step(dot(col, vec3(0.33)), 3.0)), vec3(0.0));
+    // detail is taken from the unshifted centre so the aberration is never amplified into colour fringes
+    vec3 c0 = texture2D(tDiffuse, uv).rgb;
+    const vec3 LW = vec3(0.299, 0.587, 0.114);
+    float l0 = max(dot(c0, LW), 1e-4);
+    float dl = clamp(dot(c0 * 4.0 - n, LW) * uSharpen * 0.25, -0.5 * l0, 0.5 * l0);
+    col = max(mix(col, col * (1.0 + dl / l0), step(l0, 3.0)), vec3(0.0));
   }
 
   // radial speed blur
@@ -366,7 +370,7 @@ export class FinalPass extends Pass {
       uExposure: { value: 1 },
       uSpeed: { value: 0 },
       uVignette: { value: 0.55 },
-      uCA: { value: 0.0025 },
+      uCA: { value: 0.0012 },
       uGrain: { value: 0.025 },
       uSharpen: { value: 0.35 },
       uDesat: { value: 0 },
