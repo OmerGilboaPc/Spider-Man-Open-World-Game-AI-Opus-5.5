@@ -1,8 +1,10 @@
 import * as THREE from 'three/webgpu';
 import { GRID, HALF, PITCH, roadCenter, mergeGeos } from './city.js';
 import { mulberry32, pick, clamp } from '../core/utils.js';
-import { createNightGlowMaterial } from './materials.js';
-import { positionGeometry, step, smoothstep, abs, mix, clamp as tclamp, vec3, float, materialColor, materialRoughness, materialClearcoat } from 'three/tsl';
+import { createNightGlowMaterial, worldUniforms } from './materials.js';
+import { positionGeometry, step, smoothstep, abs, mix, clamp as tclamp, vec3, float, fract, select, materialColor, materialRoughness, materialClearcoat } from 'three/tsl';
+
+const POLICE = 8; // the first cars are patrol cruisers with roof light bars
 
 // Roads through the park interior carry no traffic.
 const BLOCKED_NS = new Set([9, 10, 11]);
@@ -35,7 +37,22 @@ export class Traffic {
     this.wheelMesh = new THREE.InstancedMesh(G.wheels, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.5 }), count);
     this.headMesh = new THREE.InstancedMesh(G.head, createNightGlowMaterial(0xfff4dd, 0.3, 6), count);
     this.tailMesh = new THREE.InstancedMesh(G.tail, createNightGlowMaterial(0xff1a0a, 0.6, 4), count);
-    for (const m of [this.bodyMesh, this.cabinMesh, this.wheelMesh, this.headMesh, this.tailMesh]) {
+    // police light bars: alternating red / blue strobes, bright enough to bloom at night
+    const barGeo = mergeGeos([
+      new THREE.BoxGeometry(1.15, 0.13, 0.26).translate(0, 1.48, -0.25),
+      new THREE.BoxGeometry(1.75, 0.07, 0.07).translate(0, 0.88, 2.16), // grille strobes
+    ]);
+    const barMat = new THREE.MeshBasicNodeMaterial();
+    {
+      const P = positionGeometry;
+      const left = P.x.lessThan(0.0);
+      const ph = fract(worldUniforms.uTime.mul(2.2));
+      const on = select(left, step(0.5, ph), step(ph, 0.5)).mul(step(0.0, fract(worldUniforms.uTime.mul(8.8)).sub(0.25)));
+      const c = select(left, vec3(1.0, 0.06, 0.04), vec3(0.08, 0.25, 1.0));
+      barMat.colorNode = c.mul(on.mul(mix(3.0, 9.0, worldUniforms.uNight)).add(0.12));
+    }
+    this.barMesh = new THREE.InstancedMesh(barGeo, barMat, POLICE);
+    for (const m of [this.bodyMesh, this.cabinMesh, this.wheelMesh, this.headMesh, this.tailMesh, this.barMesh]) {
       m.frustumCulled = false;
       m.castShadow = m === this.bodyMesh || m === this.cabinMesh;
       game.scene.add(m);
@@ -45,9 +62,10 @@ export class Traffic {
       const car = { i, s: 0, speed: 0, maxSpeed: 0, axis: 'z', k: 0, dir: 1, lane: 3, scale: new THREE.Vector3(1, 1, 1), honkT: 0, stopped: false, special: false, pos: new THREE.Vector3(), yaw: 0 };
       this.cars.push(car);
       const c = pick(this.rng, CAR_COLORS);
-      col.set(c);
+      col.set(i < POLICE ? '#e9ecef' : c);
       this.bodyMesh.setColorAt(i, col);
-      if (this.rng() < 0.08) car.scale.set(1.15, 1.7, 2.4); // bus
+      if (i < POLICE) car.police = true;
+      else if (this.rng() < 0.08) car.scale.set(1.15, 1.7, 2.4); // bus
       else if (this.rng() < 0.15) car.scale.set(1.05, 1.35, 1.25); // van
       this._respawn(car, true);
     }
@@ -163,8 +181,9 @@ export class Traffic {
       this.wheelMesh.setMatrixAt(c.i, m);
       this.headMesh.setMatrixAt(c.i, m);
       this.tailMesh.setMatrixAt(c.i, m);
+      if (c.i < POLICE) this.barMesh.setMatrixAt(c.i, m);
     }
-    for (const mesh of [this.bodyMesh, this.cabinMesh, this.wheelMesh, this.headMesh, this.tailMesh]) mesh.instanceMatrix.needsUpdate = true;
+    for (const mesh of [this.bodyMesh, this.cabinMesh, this.wheelMesh, this.headMesh, this.tailMesh, this.barMesh]) mesh.instanceMatrix.needsUpdate = true;
   }
 
   /** Take a car out of normal traffic to be driven by an activity. */

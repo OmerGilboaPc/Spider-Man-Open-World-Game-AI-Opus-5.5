@@ -47,7 +47,7 @@ export class Activities {
 
   // --------------------------------------------------------------- save
   _load() {
-    const def = { xp: 0, level: 1, collected: [], towers: [], photos: [], races: {}, crimes: 0, tutorial: 0, waypoint: null, settings: {} };
+    const def = { xp: 0, level: 1, collected: [], towers: [], photos: [], races: {}, crimes: 0, tutorial: 0, waypoint: null, settings: {}, mini: {}, helped: 0, bestCombo: 0 };
     try {
       const s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
       return s ? { ...def, ...s } : def;
@@ -502,7 +502,7 @@ export class Activities {
       }
     }
     for (const r of this.races) {
-      if (this.race) break;
+      if (this.race || this.game.minigames?.busy) break;
       if (r.pts[0].distanceTo(p) < 9) {
         this._startRace(r);
         return true;
@@ -597,12 +597,16 @@ export class Activities {
     const step = this.save.tutorial;
     if (step < TUTORIAL.length) return { text: TUTORIAL[step].text, sub: `Tutorial ${step + 1}/${TUTORIAL.length}` };
     if (this.race) return null;
+    const mini = this.game.minigames?.active ? this.game.minigames.objective() : null;
+    if (mini) return mini;
     if (this.crime && !this.crime.done) {
       const c = this.crime;
       if (c.type.id === 'chase' && !c.stopped) return { text: `Catch the getaway car — web it with {strike} or {webShoot} (${c.webs}/3)`, sub: `${Math.round(c.pos.distanceTo(g.player.pos))} m`, target: c.pos };
       const left = c.enemies.filter((e) => e.alive).length;
       return { text: `Stop the ${c.type.name.toLowerCase()}`, sub: `${left} thugs left · ${Math.round(c.pos.distanceTo(g.player.pos))} m`, target: c.pos };
     }
+    const req = this.game.minigames?.objective();
+    if (req) return req;
     const nextTower = this.towers.find((t) => !t.active);
     if (nextTower) {
       const d = Math.round(nextTower.pos.distanceTo(g.player.pos));
@@ -623,6 +627,10 @@ export class Activities {
       races: Object.keys(s.races).length,
       racesTotal: this.races.length,
       crimes: s.crimes,
+      minis: Object.keys(s.mini || {}).length,
+      minisTotal: this.game.minigames?.spots.length || 0,
+      helped: s.helped || 0,
+      bestCombo: s.bestCombo || 0,
     };
   }
 
@@ -634,6 +642,7 @@ export class Activities {
     for (const l of this.game.city.landmarks) if (this.districtRevealed(districtAt(l.pos.x, l.pos.z)) || this.save.photos.includes(l.id) || l.id === 'bridge') icons.push({ x: l.pos.x, z: l.pos.z, type: 'landmark', got: this.save.photos.includes(l.id), label: l.name });
     if (this.crime && !this.crime.done) icons.push({ x: this.crime.pos.x, z: this.crime.pos.z, type: 'crime', label: this.crime.type.name });
     if (this.waypoint) icons.push({ x: this.waypoint.x, z: this.waypoint.z, type: 'waypoint' });
+    this.game.minigames?.mapIcons(icons);
     return icons;
   }
 
@@ -687,7 +696,7 @@ export class Activities {
     // interact hint
     this.interactHint = null;
     for (const t of this.towers) if (!t.active && t.activating === 0 && t.console.distanceTo(p) < 4.5) this.interactHint = 'Sync Comm Tower';
-    for (const r of this.races) if (!this.race && r.pts[0].distanceTo(p) < 9) this.interactHint = `Start ${r.name}`;
+    for (const r of this.races) if (!this.race && !game.minigames?.busy && r.pts[0].distanceTo(p) < 9) this.interactHint = `Start ${r.name}`;
 
     // collectibles
     for (const c of this.collectibles) {
@@ -722,7 +731,7 @@ export class Activities {
 
     // crimes
     if (this.save.tutorial >= TUTORIAL.length || this.time > 240) {
-      if (!this.crime && !this.race) {
+      if (!this.crime && !this.race && !game.minigames?.busy) {
         this.crimeTimer -= dt;
         if (this.crimeTimer <= 0) {
           this._spawnCrime();

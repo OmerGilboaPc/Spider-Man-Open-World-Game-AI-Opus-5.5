@@ -163,3 +163,20 @@ canvas#game { position: fixed; inset: 0; width: 100%; height: 100%; display: blo
 #controls-list div { display: flex; align-items: center; }
 #controls-list .btn, #controls-list .key { min-width: 46px; }
 #controls-list span { opacity: 0.85; margin-left: 8px; }
+
+/* style combo */
+#combo { position: absolute; right: 36px; top: 30%; display: flex; gap: 10px; align-items: center; opacity: 0; transform: translateX(30px); transition: opacity .25s, transform .25s; pointer-events: none; }
+#combo.on { opacity: 1; transform: none; }
+#combo.bank { animation: comboBank .7s ease-out; }
+@keyframes comboBank { 0% { transform: scale(1.15); filter: brightness(2); } 100% { transform: none; filter: none; } }
+#combo-rank { font-size: 46px; font-weight: 800; font-style: italic; color: var(--orange); text-shadow: 0 0 18px rgba(255,140,60,.6); min-width: 52px; text-align: center; }
+#combo-rank.S { color: #ffe27a; text-shadow: 0 0 22px rgba(255,220,100,.8); }
+#combo-rank.SS { color: #7ff9ee; text-shadow: 0 0 26px rgba(80,255,230,.9); }
+#combo-body { text-align: right; min-width: 120px; }
+#combo-pts { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+#combo-mult { font-size: 13px; color: #ffd88a; letter-spacing: .1em; }
+#combo-last { font-size: 11px; opacity: .75; font-style: italic; height: 14px; }
+#combo .track { height: 3px; background: rgba(255,255,255,.15); margin: 4px 0 2px; }
+#combo .track i { display: block; height: 100%; background: linear-gradient(90deg, var(--orange), #ffe27a); width: 100%; }
+#flow-meter { position: absolute; left: 50%; bottom: 150px; transform: translateX(-50%); font-size: 13px; letter-spacing: .3em; color: #7ff9ee; text-shadow: 0 0 12px rgba(80,255,230,.8); opacity: 0; transition: opacity .3s; pointer-events: none; }
+#flow-meter.on { opacity: 1; }

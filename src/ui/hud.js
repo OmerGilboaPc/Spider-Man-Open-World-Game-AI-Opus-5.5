@@ -22,7 +22,10 @@ export class HUD {
       progressFill: $('progress-fill'), progressLabel: $('progress-label'), district: $('district-name'), clock: $('clock'),
       speedlines: $('speedlines'), map: $('map-screen'), pause: $('pause'), levelUp: $('levelup'), toast: $('toast'),
       offscreen: $('offscreen'), reticle: $('reticle'), zips: $('zips'),
+      combo: $('combo'), comboRank: $('combo-rank'), comboPts: $('combo-pts'), comboMult: $('combo-mult'), comboFill: $('combo-fill'),
+      comboLast: $('combo-last'), flow: $('flow-meter'),
     };
+    this.flowT = 0;
     this.minimap = $('minimap');
     this.mctx = this.minimap.getContext('2d');
     this.mapCanvas = $('map-canvas');
@@ -106,6 +109,7 @@ export class HUD {
 
   // ------------------------------------------------------------- per frame
   update(dt) {
+    if (this.flowT > 0 && (this.flowT -= dt) <= 0) this.el.flow.classList.remove('on');
     const game = this.game;
     const player = game.player;
     const act = game.activities;
@@ -266,6 +270,26 @@ export class HUD {
         g.fillStyle = '#fff'; g.fillRect(-1, -s * 0.6, 2, s * 0.8); g.fillRect(-1, s * 0.35, 2, 2);
         break;
       }
+      case 'mini': {
+        const col = extra.color || '#fff';
+        g.fillStyle = 'rgba(8,16,22,0.85)';
+        g.beginPath(); g.arc(0, 0, s * 0.95, 0, Math.PI * 2); g.fill();
+        g.strokeStyle = extra.medal === 'GOLD' ? '#ffd23a' : extra.medal === 'SILVER' ? '#d8dde2' : extra.medal === 'BRONZE' ? '#d08a4a' : col;
+        g.lineWidth = 2; g.stroke();
+        g.fillStyle = col;
+        g.font = `bold ${Math.round(s * 1.1)}px sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
+        g.fillText(extra.letter || '?', 0, s * 0.05);
+        break;
+      }
+      case 'request': {
+        const pulse = 1 + Math.sin(performance.now() / 200) * 0.15;
+        g.fillStyle = '#7cff8a';
+        g.beginPath(); g.arc(0, 0, s * 0.8 * pulse, 0, Math.PI * 2); g.fill();
+        g.fillStyle = '#0b1a24';
+        g.font = `bold ${Math.round(s * 1.1)}px sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
+        g.fillText('!', 0, s * 0.05);
+        break;
+      }
       case 'waypoint':
         g.fillStyle = '#5ab8ff';
         g.beginPath(); g.moveTo(0, s); g.lineTo(s * 0.7, -s * 0.3); g.arc(0, -s * 0.4, s * 0.7, 0, Math.PI, true); g.closePath(); g.fill();
@@ -308,7 +332,7 @@ export class HUD {
     for (const ic of icons) {
       let [x, y] = toScreen(ic.x, ic.z);
       const d = Math.hypot(x, y);
-      const important = ic.type === 'crime' || ic.type === 'waypoint' || (ic.type === 'tower' && !ic.active);
+      const important = ic.type === 'crime' || ic.type === 'request' || ic.type === 'waypoint' || (ic.type === 'tower' && !ic.active);
       if (d > R) {
         if (!important) continue;
         x *= R / d;
@@ -351,7 +375,10 @@ export class HUD {
       <div><b>${st.caches}/${st.cachesTotal}</b> Signal Caches</div>
       <div><b>${st.photos}/${st.photosTotal}</b> Landmarks</div>
       <div><b>${st.races}/${st.racesTotal}</b> Sky Races</div>
-      <div><b>${st.crimes}</b> Crimes Stopped</div>`;
+      <div><b>${st.crimes}</b> Crimes Stopped</div>
+      <div><b>${st.minis}/${st.minisTotal}</b> Challenges</div>
+      <div><b>${st.helped}</b> Citizens Helped</div>
+      <div><b>${st.bestCombo.toLocaleString()}</b> Best Style Combo</div>`;
   }
 
   updateMap(dt, input) {
@@ -456,6 +483,7 @@ export class HUD {
       { label: 'Resume', act: () => g.togglePause(false) },
       { label: `Time of Day: ${g.env.timeString()}`, act: () => g.cycleTime() },
       { label: `Day/Night Cycle: ${g.env.paused ? 'Frozen' : 'Running'}`, act: () => (g.env.paused = !g.env.paused) },
+      { label: `Weather: ${g.weather.kind[0].toUpperCase() + g.weather.kind.slice(1)}${g.weather.auto ? ' (dynamic)' : ''}`, act: () => { g.weather.cycle(); g.weather.auto = g.weather.kind === 'clear'; } },
       { label: `Music: ${g.audio.musicOn ? 'On' : 'Off'}`, act: () => (g.audio.musicOn = !g.audio.musicOn) },
       { label: `Invert Camera Y: ${g.input.invertY ? 'On' : 'Off'}`, act: () => (g.input.invertY = !g.input.invertY) },
       { label: `Camera Sensitivity: ${g.input.sensitivity.toFixed(1)}`, act: () => (g.input.sensitivity = g.input.sensitivity >= 2 ? 0.5 : +(g.input.sensitivity + 0.25).toFixed(2)) },
@@ -475,7 +503,7 @@ export class HUD {
     );
     $('controls-list').innerHTML = this.controlsHTML();
     const st = this.game.activities.stats();
-    $('pause-stats').innerHTML = `Level ${this.game.activities.save.level} · ${st.crimes} crimes stopped · ${st.caches}/${st.cachesTotal} caches · ${st.towers}/${st.towersTotal} towers`;
+    $('pause-stats').innerHTML = `Level ${this.game.activities.save.level} · ${st.crimes} crimes stopped · ${st.caches}/${st.cachesTotal} caches · ${st.towers}/${st.towersTotal} towers · ${st.minis}/${st.minisTotal} challenges · ${st.helped} citizens helped`;
   }
   updatePause(input) {
     const n = this.pauseItems().length;
@@ -503,7 +531,8 @@ export class HUD {
     const i = this.game.input;
     const rows = [
       ['move', 'Move / steer'], ['look', 'Camera'], ['swing', 'Hold: web-swing (air) / parkour sprint & wall-run (ground)'],
-      ['jump', 'Jump · swing-jump · launch from perch · wall-jump'], ['zip', 'Web zip (air)'], ['launch', 'Point launch to highlighted perch'],
+      ['jump', 'Jump · swing-jump · launch from perch · wall-jump · hold while falling: web wings glide'], ['zip', 'Web zip (air)'],
+      ['launch', 'Point launch to highlighted perch · hold with no perch: charge a slingshot'],
       ['dodge', 'Dodge (combat) · Dive (air)'], ['attack', 'Attack combo · air trick'], ['strike', 'Web strike · interact'],
       ['webShoot', 'Web shooter (3 hits webs enemies up)'], ['finisherL', 'Finisher (1 focus bar)'], ['heal', 'Heal (1 focus bar)'],
       ['photo', 'Photo (landmarks)'], ['scan', 'Recenter camera'], ['map', 'Map'], ['pause', 'Pause'],
@@ -546,6 +575,35 @@ export class HUD {
     this.el.notes.appendChild(d);
     setTimeout(() => d.classList.add('out'), 1400);
     setTimeout(() => d.remove(), 2000);
+  }
+  /** Style combo meter: c = { pts, mult, t, window, last } or null to hide. */
+  combo(c, banked) {
+    const e = this.el;
+    if (!c) {
+      e.combo.classList.remove('on');
+      if (banked) {
+        e.combo.classList.remove('bank');
+        void e.combo.offsetWidth;
+        e.combo.classList.add('bank');
+      }
+      return;
+    }
+    e.combo.classList.add('on');
+    const score = Math.round(c.pts * c.mult);
+    const rank = score >= 600 ? 'SS' : score >= 300 ? 'S' : score >= 150 ? 'A' : score >= 60 ? 'B' : 'C';
+    if (e.comboRank.textContent !== rank) {
+      e.comboRank.textContent = rank;
+      e.comboRank.className = rank;
+    }
+    e.comboPts.textContent = score.toLocaleString();
+    e.comboMult.textContent = `×${c.mult.toFixed(1)} STYLE`;
+    e.comboFill.style.width = `${clamp(1 - c.t / c.window, 0, 1) * 100}%`;
+    e.comboLast.textContent = c.last || '';
+  }
+  flow(n) {
+    this.el.flow.textContent = `FLOW ×${n}`;
+    this.el.flow.classList.add('on');
+    this.flowT = 1.6;
   }
   levelUp(level, perks) {
     this.el.levelUp.innerHTML = `<small>LEVEL UP</small><b>${level}</b><span>${perks}</span>`;

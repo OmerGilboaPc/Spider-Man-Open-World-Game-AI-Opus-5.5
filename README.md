@@ -19,8 +19,9 @@ Open the URL Vite prints (usually http://localhost:5173). A gamepad is recommend
 | Camera | Right stick | Mouse |
 | Web-swing (in the air) / parkour sprint and wall-run (on the ground) | RT (hold) | Shift (hold) |
 | Jump / swing-jump / wall-jump / launch from perch | A | Space |
+| Web wings glide (press again and hold while falling) | A (hold) | Space (hold) |
 | Web zip | LT | E |
-| Point launch to a highlighted perch | LB | Q |
+| Point launch to a highlighted perch / slingshot (hold, then release, with no perch highlighted) | LB | Q |
 | Dodge (combat) / dive (in the air) | B | C |
 | Attack combo / air trick | X | Left mouse |
 | Web strike / interact | Y | Right mouse / F |
@@ -35,19 +36,33 @@ Open the URL Vite prints (usually http://localhost:5173). A gamepad is recommend
 ## Features
 
 - **Web-swinging:** pendulum physics with momentum, pumping at the bottom of the arc, swing-jumps, web zips, point launches, dives, wall-running and perching. A dynamic camera adds FOV kick, speed lines and wind audio.
+  - **Perfect releases:** let go on the rising part of the arc for a speed boost. Chaining perfect moves builds **Flow**, which makes swings faster until you touch the ground.
+  - **Web wings:** glide across the city while holding jump.
+  - **Slingshot:** charge a launch from the ground or a perch.
+  - **Dive swings:** diving into a swing turns the fall into forward speed.
+  - **Style combo meter:** every stylish move adds points and raises the multiplier (ranks C to SS). The combo is banked as XP when it runs out.
 - **A living city:**
   - Six districts: Northside, Old Harbor, Greenway Park, Midtown, Riverside and the Financial District.
   - Landmarks, including the Aurora Tower, the Clocktower, Exchange Hall, the Harbor Gate Bridge and a lighthouse.
-  - Traffic with working lights, crowds that cheer or flee, birds, helicopters, a blimp, boats and steam vents.
-  - A day–night cycle with lit windows at night.
+  - Traffic with working lights and patrolling police cruisers.
+  - Over 400 pedestrians: they chat in pairs, film you with their phones as you swing overhead, cheer and flee.
+  - Pigeons that scatter when you land, plus birds, helicopters, a blimp, boats and steam vents.
+  - A day–night cycle with lit windows at night, and dynamic weather (clear, overcast, rain) with wet, reflective streets.
 - **Activities:**
   - Comm towers (they reveal the map and unlock fast travel).
   - 36 Signal Caches.
   - Landmark photos.
   - 4 Sky Races with medals.
   - Random crimes: street brawls, robberies, rooftop deals and car chases.
+  - 12 challenges across the districts, each with gold, silver and bronze medals:
+    - **Drone Pursuit:** chase down and web a rogue drone.
+    - **Holo-Target Gallery:** hit 10 holographic targets.
+    - **Parcel Express:** a timed delivery where hard landings damage the parcel.
+    - **Trick Attack:** score style points inside a zone.
+    - **Rooftop Gauntlet:** fight three waves of thugs.
+  - Citizen requests: catch a kid's runaway balloon or rescue a cat stranded on a rooftop.
 - **Combat:** combos, web strikes, web shooter, perfect-dodge slow-motion, finishers, healing, and melee, gunner and brute enemies.
-- **Progression:** XP, levels with stat perks, and autosave to localStorage.
+- **Progression:** XP, levels with stat perks, medals, best combo, and autosave to localStorage.
 - **Audio:** everything is synthesized at runtime with WebAudio, including adaptive music.
 
 All characters, the city and the art are original.

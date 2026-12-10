@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
 import {
   Fn, uniform, vec2, vec3, float, sin, max, min, mix, step, fract, floor, mod, abs, sign, clamp, length, normalize, smoothstep, select, fwidth, If,
-  materialEmissive, positionLocal, positionGeometry, positionWorld, cameraPosition, diffuseColor, normalGeometry, normalWorldGeometry,
+  materialEmissive, materialColor, positionLocal, positionGeometry, positionWorld, cameraPosition, diffuseColor, normalGeometry, normalWorldGeometry,
 } from 'three/tsl';
 import { groundUniforms } from './facadeTextures.js';
 import { shadedMaterial, hash21, noise2, aline } from '../render/tsl.js';
@@ -14,6 +14,8 @@ export const worldUniforms = {
   uWind: uniform(1),
   uInterior: uniform(0.3), // daylight level inside rooms seen through windows
   uSunDir: uniform(new THREE.Vector3(0, 1, 0)), // main light direction (sun or moon), world space
+  uWet: uniform(0), // 0 dry .. 1 soaked streets (rain)
+  uCloud: uniform(0), // 0 clear .. 1 overcast
 };
 
 /** Simple standard material with an emissive glow that ramps up at night. */
@@ -35,6 +37,11 @@ export function createFoliageMaterial() {
     const h = max(0.0, positionGeometry.y.add(0.5));
     return p.add(vec3(sway.mul(h), 0.0, sway.mul(0.6).mul(h)));
   })();
+  // leaf clusters: high-frequency light/dark breakup + wet darkening
+  const lp = positionGeometry;
+  const leaf = noise2(lp.xz.mul(4.0).add(lp.y.mul(3.1))).mul(0.6).add(noise2(lp.xy.mul(9.0).add(lp.z)).mul(0.4));
+  mat.colorNode = materialColor.mul(leaf.mul(0.7).add(0.62)).mul(worldUniforms.uWet.mul(0.2).oneMinus());
+  mat.roughnessNode = mix(float(0.82), float(0.45), worldUniforms.uWet);
   // light bleeding through the leaves when back-lit
   mat.emissiveNode = diffuseColor.rgb.mul(vec3(0.55, 0.7, 0.25)).mul(0.12).mul(max(worldUniforms.uSunDir.y, 0.0));
   return mat;
@@ -138,7 +145,8 @@ export function createRoadMaterial(pitch, half, streetHalf) {
     const pud = max(
       smoothstep(0.62, 0.72, noise2(wp.mul(0.07).add(3.0)).mul(0.7).add(noise2(wp.mul(0.4)).mul(0.3))),
       smoothstep(0.0, 0.6, toCurb).oneMinus().mul(0.8).mul(step(0.0, toCurb)).mul(notInter));
-    const wet = pud.mul(U.uNight.mul(0.45).add(0.55));
+    // rain soaks the whole road; puddles turn into mirrors
+    const wet = clamp(pud.mul(U.uNight.mul(0.45).add(0.55)).add(pud.mul(U.uWet)).add(U.uWet.mul(0.6)), 0.0, 1.0);
     col.mulAssign(wet.mul(0.35).oneMinus());
     rough.assign(mix(rough, 0.06, wet));
     // micro bump from the aggregate (near only)
@@ -192,7 +200,13 @@ export function createSidewalkMaterial(pitch, half, street, block) {
     col.assign(select(top, col, granite.mul(0.9)));
     // darker toward the buildings
     S.ao.assign(mix(0.7, 1.0, smoothstep(5.2, 3.6, edge)));
-    S.nrm.assign(select(top, normalize(vec3(bump.x, 1.0, bump.y)), normalWorldGeometry));
+    // rain: darker, glossier paving with puddles collecting in the slab joints
+    const wetS = worldUniforms.uWet;
+    const pudS = min(smoothstep(0.6, 0.75, noise2(W.xz.mul(0.12).add(9.0))).add(joint.mul(0.6)), 1.0).mul(wetS);
+    col.mulAssign(wetS.mul(0.35).add(pudS.mul(0.15)).oneMinus());
+    rough.assign(mix(rough, 0.22, wetS.mul(0.8)));
+    rough.assign(mix(rough, 0.05, pudS));
+    S.nrm.assign(select(top, normalize(vec3(bump.x.mul(pudS.oneMinus()), 1.0, bump.y.mul(pudS.oneMinus()))), normalWorldGeometry));
     S.rough.assign(rough);
     S.specOcc.assign(0.4);
     return col;

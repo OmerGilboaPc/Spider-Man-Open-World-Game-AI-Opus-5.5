@@ -87,7 +87,7 @@ export class Rig {
     }
 
     // continuous skinned body
-    const bodyGeo = buildBodyGeometry(hero ? { bulk: 1, belly: 0 } : { bulk: 1.06, belly: 0.012 + rng() * 0.02 });
+    const bodyGeo = buildBodyGeometry(hero ? { bulk: 1, belly: 0, heroic: true } : { bulk: 1.06, belly: 0.012 + rng() * 0.02 });
     const skinned = new THREE.SkinnedMesh(bodyGeo, M.suit);
     skinned.castShadow = true;
     skinned.receiveShadow = true;
@@ -309,6 +309,25 @@ export const Poses = {
       shL: [-0.3, 0, 0.6], shR: [-1.0, 0, -0.2], elL: [-0.4, 0, 0], elR: [-0.2, 0, 0],
       thL: [-1.6, 0, 0.3], thR: [-0.9, 0, -0.3], knL: [2.3, 0, 0], knR: [1.8, 0, 0],
       hipsY: -0.42,
+    };
+  },
+  glide(t) {
+    // arms spread wide, legs trailing slightly apart: a web-wing glide
+    const f = S(t * 3) * 0.05;
+    return {
+      spine: [-0.05, 0, 0], chest: [-0.1, 0, 0], head: [-0.7, 0, 0],
+      shL: [0.1 + f, 0, 1.45], shR: [0.1 - f, 0, -1.45], elL: [-0.15, 0, 0], elR: [-0.15, 0, 0],
+      thL: [0.05, 0, 0.32], thR: [0.05, 0, -0.32], knL: [0.25 + f, 0, 0], knR: [0.25 - f, 0, 0],
+      hipsY: 0,
+    };
+  },
+  slingshot(k) {
+    // pulled back into a deep crouch, both hands gripping the webs ahead
+    return {
+      spine: [0.5 + 0.25 * k, 0, 0], chest: [0.2, 0, 0], head: [-0.6 - 0.2 * k, 0, 0],
+      shL: [-1.3, 0, 0.25], shR: [-1.3, 0, -0.25], elL: [-0.5 - 0.6 * k, 0, 0], elR: [-0.5 - 0.6 * k, 0, 0],
+      thL: [-1.5 - 0.4 * k, 0, 0.3], thR: [-0.7 - 0.3 * k, 0, -0.3], knL: [2.0 + 0.4 * k, 0, 0], knR: [1.5 + 0.5 * k, 0, 0],
+      hipsY: -0.3 - 0.15 * k,
     };
   },
   zip() {

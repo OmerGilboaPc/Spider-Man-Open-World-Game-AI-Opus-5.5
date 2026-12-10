@@ -93,12 +93,39 @@ function tube(out, rings, cx, segs, part, exp, weightsOf) {
 }
 
 /** Builds the bind-pose body geometry with skin indices/weights and a part id (0 torso, 1 arm, 2 leg). */
-export function buildBodyGeometry({ bulk = 1, belly = 0 } = {}) {
+// Heroic sculpt: [y, rx, rzFront, rzBack] multipliers, interpolated by height.
+// Broad lats and chest, a tight waist (V-taper), sloped traps, rounder glutes.
+const HERO_TORSO = [
+  [0.86, 1, 1, 1], [0.9, 1.02, 1, 1.1], [0.96, 1.02, 1, 1.1], [1.03, 0.94, 0.96, 0.96], [1.1, 0.95, 0.98, 0.98],
+  [1.18, 1.08, 1.04, 1.04], [1.25, 1.1, 1.1, 1.06], [1.32, 1.1, 1.12, 1.08], [1.38, 1.08, 1.12, 1.08],
+  [1.43, 1.14, 1.06, 1.12], [1.465, 1.3, 1.1, 1.2], [1.5, 1.08, 1, 1.05],
+];
+// Arms: big rounded deltoids, peaked biceps, solid forearms
+const HERO_ARM = [[1.43, 1.12], [1.405, 1.16], [1.35, 1.15], [1.28, 1.1], [1.2, 1.12], [1.125, 1.04], [1.07, 1.02], [1.02, 1.06], [0.95, 1.08], [0.87, 1.02]];
+// Legs: quads and hamstrings, a defined knee, diamond calves
+const HERO_LEG = [[0.99, 1.04], [0.95, 1.08], [0.88, 1.1], [0.78, 1.09], [0.66, 1.05], [0.565, 1], [0.5, 0.97], [0.445, 1], [0.37, 1.1], [0.27, 1.08], [0.17, 1]];
+const interpTable = (tab, y, k) => {
+  if (y <= tab[0][0]) return tab[0][k];
+  for (let i = 1; i < tab.length; i++) {
+    if (y <= tab[i][0]) {
+      const t = (y - tab[i - 1][0]) / (tab[i][0] - tab[i - 1][0]);
+      return tab[i - 1][k] + (tab[i][k] - tab[i - 1][k]) * t;
+    }
+  }
+  return tab[tab.length - 1][k];
+};
+
+export function buildBodyGeometry({ bulk = 1, belly = 0, heroic = false } = {}) {
   const out = { pos: [], part: [], si: [], sw: [], idx: [] };
   const torso = TORSO.slice().reverse().map((r) => {
     const q = r.slice();
     q[1] *= bulk;
     if (q[0] > 0.98 && q[0] < 1.2) q[2] += belly;
+    if (heroic) {
+      q[1] *= interpTable(HERO_TORSO, q[0], 1);
+      q[2] *= interpTable(HERO_TORSO, q[0], 2);
+      q[3] *= interpTable(HERO_TORSO, q[0], 3);
+    }
     return q;
   });
   tube(out, torso, 0, 30, 0, (y) => (y > 1.15 && y < 1.45 ? 2.7 : 2.25), (r) => r[5]);
@@ -109,14 +136,23 @@ export function buildBodyGeometry({ bulk = 1, belly = 0 } = {}) {
       const na = a === 'chest' ? 'chest' : a + side, nb = b + side;
       return na === nb ? { [na]: 1 } : { [na]: 1 - wb, [nb]: wb };
     };
-    const arm = ARM.map((r) => [r[0], r[1] * bulk, r[2] * bulk, r[3] * bulk, 0, r[4]]);
+    const ak = (y) => (heroic ? interpTable(HERO_ARM, y, 1) : 1);
+    // biceps bulge to the front, triceps to the back
+    const arm = ARM.map((r) => [r[0], r[1] * bulk * ak(r[0]), r[2] * bulk * ak(r[0]) * (heroic && r[0] > 1.12 && r[0] < 1.3 ? 1.06 : 1), r[3] * bulk * ak(r[0]), 0, r[4]]);
     tube(out, arm, s * 0.215, 16, 1, () => 2.1, armW);
     const legW = (r) => {
       const [a, b, wb] = r[5];
       const na = a === 'hips' ? 'hips' : a + side, nb = b + side;
       return na === nb ? { [na]: 1 } : { [na]: 1 - wb, [nb]: wb };
     };
-    const leg = LEG.map((r) => [r[0], r[1] * bulk, r[2] * bulk, r[3] * bulk, r[0] < 0.45 ? -0.008 : 0, r[4]]);
+    const lk = (y) => (heroic ? interpTable(HERO_LEG, y, 1) : 1);
+    // quads forward on the thigh, calves bulge to the back
+    const leg = LEG.map((r) => {
+      const k = lk(r[0]);
+      const quad = heroic && r[0] > 0.6 && r[0] < 0.92 ? 1.05 : 1;
+      const calf = heroic && r[0] > 0.22 && r[0] < 0.42 ? 1.12 : 1;
+      return [r[0], r[1] * bulk * k, r[2] * bulk * k * quad, r[3] * bulk * k * calf, r[0] < 0.45 ? -0.008 : 0, r[4]];
+    });
     tube(out, leg, s * 0.1, 18, 2, () => 2.15, legW);
   }
   const g = new THREE.BufferGeometry();
@@ -149,6 +185,13 @@ export function buildHeadGeometry(r = 0.115) {
     }
     // brow ridge and cheekbones
     v.z += 0.006 * Math.exp(-((ny - 0.18) ** 2) * 40) * Math.max(0, nz);
+    const nx = v.x / r;
+    // nose bridge and tip under the mask
+    v.z += 0.012 * Math.exp(-(nx * nx) * 160) * Math.exp(-((ny + 0.02) ** 2) * 18) * Math.max(0, nz - 0.6) * 2.4;
+    // cheekbones
+    v.z += 0.006 * Math.exp(-((Math.abs(nx) - 0.5) ** 2) * 30 - ((ny + 0.08) ** 2) * 30) * Math.max(0, nz);
+    // squarer, stronger jaw line
+    if (ny < -0.35) v.x *= 1 + 0.12 * Math.min(1, (-ny - 0.35) * 2.5) * (1 - Math.abs(nz) * 0.4);
     p.setXYZ(i, v.x, v.y + 0.1, v.z + 0.008);
   }
   g.computeVertexNormals();
@@ -245,7 +288,15 @@ function heroSurface(partN) {
   let absR = float(0.0);
   for (let i = 0; i < 3; i++) absR = absR.add(smoothstep(0.0, 0.007, abs(p.y.sub(1.06 + 0.05 * i))).oneMinus().mul(step(abs(p.x), 0.075)));
   const delt = isA.mul(smoothstep(0.0, 0.012, abs(p.y.sub(1.27).sub(abs(p.z).mul(0.25)))).oneMinus());
-  const height = lat.mul(0.55)
+  // raised piping that outlines every orange panel (reads as real tailoring seams)
+  const pipeSide = isT.mul(smoothstep(0.0, 0.004, abs(abs(p.x).sub(0.116))).oneMinus()).mul(step(1.0, p.y)).mul(step(p.y, 1.3));
+  const pipeGaunt = isA.mul(smoothstep(0.0, 0.004, abs(p.y.sub(0.96))).oneMinus());
+  const pipeBoot = isL.mul(smoothstep(0.0, 0.004, abs(p.y.sub(0.27))).oneMinus());
+  const pipeShoulder = isT.mul(smoothstep(0.0, 0.005, abs(p.y.sub(1.4).sub(abs(p.x).mul(-0.35)))).oneMinus()).mul(step(0.07, abs(p.x)));
+  const piping = clamp(pipeSide.add(pipeGaunt).add(pipeBoot).add(pipeShoulder), 0.0, 1.0);
+  col = mix(col, vec3(0.012, 0.014, 0.02), piping.mul(0.85));
+  rough = mix(rough, 0.2, piping);
+  const height = lat.mul(0.55).add(piping.mul(1.2))
     .sub(fr.mul(pec.add(stern.mul(0.8)).add(absL.mul(0.7)).add(absR.mul(0.7))).add(delt.mul(0.6)).mul(accent.mul(0.5).oneMinus()))
     .sub(seam.mul(0.8));
   // energy lines
@@ -256,10 +307,15 @@ function heroSurface(partN) {
   const dq = abs(p.x).div(0.045).add(abs(p.y.sub(1.3)).div(0.055));
   const dia = abs(dq.sub(1.0)).mul(0.045);
   const emb = smoothstep(0.0, 0.03, dq.sub(0.55)).oneMinus();
-  let lines = front.mul(aaLine(d, lw)).add(front.mul(aaLine(dia, lw.mul(0.9)))).add(front.mul(emb).mul(0.6));
+  // swept 'wings' from the emblem across the pecs
+  const wingA = min(sdSeg(vec2(abs(p.x), p.y), vec2(0.045, 1.3), vec2(0.14, 1.345)), sdSeg(vec2(abs(p.x), p.y), vec2(0.04, 1.275), vec2(0.12, 1.29)));
+  let lines = front.mul(aaLine(d, lw)).add(front.mul(aaLine(dia, lw.mul(0.9)))).add(front.mul(emb).mul(0.6)).add(front.mul(aaLine(wingA, lw)));
   // spine line on the back
   const back = isT.mul(step(p.z, -0.03)).mul(step(1.0, p.y)).mul(step(p.y, 1.44));
   lines = lines.add(back.mul(aaLine(abs(p.x), lw)));
+  // back emblem: a larger diamond between the shoulder blades
+  const bq = abs(p.x).div(0.06).add(abs(p.y.sub(1.3)).div(0.075));
+  lines = lines.add(back.mul(aaLine(abs(bq.sub(1.0)).mul(0.06), lw)));
   // outer limb lines
   const ra = p.xz.sub(vec2(sx.mul(0.215), 0.0));
   lines = lines.add(isA.mul(step(0.96, p.y)).mul(step(0.0, ra.x.mul(sx))).mul(aaLine(abs(ra.y), lw)));

@@ -9,43 +9,72 @@ const SHIRTS = ['#2a4d8f', '#8f2a2a', '#d9d9d9', '#1c1c1c', '#3d6b3a', '#c9a227'
 const PANTS = ['#1d2433', '#2b2b2b', '#3a3a44', '#5a4a3a', '#20304a', '#6b6b6b'];
 const SKINS = ['#e0b18f', '#c08a64', '#8d5a3b', '#5c3a25', '#f0c9a8', '#a8724c'];
 
-function partBox(w, h, d, x, y, z, part) {
-  const g = new THREE.BoxGeometry(w, h, d).toNonIndexed();
-  g.translate(x, y, z);
+const HAIRS = ['#1a1410', '#2b1d14', '#4a3020', '#6b4a2a', '#b08850', '#141414', '#8a8a8a', '#3a2a20', '#d8c090'];
+const SHOES = ['#141414', '#e8e8e8', '#3a2a20', '#20283a', '#5a3a2a'];
+
+// part: deformation group (0 rigid, 1 head, 2/3 legs, 4/5 arms); mat: 0 shirt, 1 skin, 2 pants, 3 hair, 4 shoes
+function tag(g, part, mat) {
+  g = g.index ? g.toNonIndexed() : g;
   const n = g.attributes.position.count;
   g.setAttribute('aPart', new THREE.Float32BufferAttribute(new Array(n).fill(part), 1));
+  g.setAttribute('aMat', new THREE.Float32BufferAttribute(new Array(n).fill(mat), 1));
+  return g;
+}
+function capsule(r, len, x, y, z, sx = 1, sz = 1) {
+  const g = new THREE.CapsuleGeometry(r, len, 3, 10);
+  g.scale(sx, 1, sz);
+  g.translate(x, y, z);
   return g;
 }
 
 function buildPedGeometry() {
   const parts = [
-    partBox(0.42, 0.56, 0.24, 0, 1.17, 0, 0), // torso
+    tag(capsule(0.16, 0.34, 0, 1.19, 0, 1.3, 0.72), 0, 0), // torso
+    tag(capsule(0.14, 0.08, 0, 0.93, 0, 1.25, 0.8), 0, 2), // pelvis
+    tag(capsule(0.05, 0.08, 0, 1.47, 0.005), 0, 1), // neck
     (() => {
-      const g = new THREE.SphereGeometry(0.115, 10, 8).toNonIndexed();
-      g.scale(1, 1.15, 1.05);
+      const g = new THREE.SphereGeometry(0.112, 14, 10);
+      g.scale(0.92, 1.12, 1.02);
       g.translate(0, 1.62, 0.01);
-      g.setAttribute('aPart', new THREE.Float32BufferAttribute(new Array(g.attributes.position.count).fill(1), 1));
-      return g;
+      return tag(g, 1, 1);
     })(),
-    partBox(0.16, 0.86, 0.17, 0.1, 0.45, 0, 2),
-    partBox(0.16, 0.86, 0.17, -0.1, 0.45, 0, 3),
-    partBox(0.1, 0.6, 0.11, 0.27, 1.14, 0, 4),
-    partBox(0.1, 0.6, 0.11, -0.27, 1.14, 0, 5),
+    (() => {
+      // hair cap, slightly larger than the skull and set back
+      const g = new THREE.SphereGeometry(0.122, 14, 8, 0, Math.PI * 2, 0, Math.PI * 0.52);
+      g.scale(0.95, 1.08, 1.06);
+      g.rotateX(-0.25);
+      g.translate(0, 1.64, -0.005);
+      return tag(g, 1, 3);
+    })(),
   ];
+  for (const s of [1, -1]) {
+    const leg = s > 0 ? 2 : 3, arm = s > 0 ? 4 : 5;
+    parts.push(tag(capsule(0.072, 0.7, s * 0.09, 0.49, 0, 1, 1.05), leg, 2));
+    const shoe = new THREE.BoxGeometry(0.11, 0.08, 0.25, 1, 1, 1);
+    shoe.translate(s * 0.09, 0.04, 0.035);
+    parts.push(tag(shoe, leg, 4));
+    parts.push(tag(capsule(0.052, 0.46, s * 0.245, 1.14, 0), arm, 0));
+    const hand = new THREE.SphereGeometry(0.048, 8, 6);
+    hand.scale(0.8, 1.1, 0.9);
+    hand.translate(s * 0.245, 0.84, 0.0);
+    parts.push(tag(hand, arm, 1));
+  }
   let total = 0;
   for (const g of parts) total += g.attributes.position.count;
-  const pos = new Float32Array(total * 3), nor = new Float32Array(total * 3), part = new Float32Array(total);
+  const pos = new Float32Array(total * 3), nor = new Float32Array(total * 3), part = new Float32Array(total), mat = new Float32Array(total);
   let o = 0;
   for (const g of parts) {
     pos.set(g.attributes.position.array, o * 3);
     nor.set(g.attributes.normal.array, o * 3);
     part.set(g.attributes.aPart.array, o);
+    mat.set(g.attributes.aMat.array, o);
     o += g.attributes.position.count;
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
   geo.setAttribute('aPart', new THREE.BufferAttribute(part, 1));
+  geo.setAttribute('aMat', new THREE.BufferAttribute(mat, 1));
   return geo;
 }
 
@@ -53,7 +82,12 @@ function pedMaterial() {
   const mat = new THREE.MeshStandardNodeMaterial({ roughness: 0.8 });
   const part = attribute('aPart', 'float'), anim = attribute('aAnim', 'vec3');
   const isPants = part.greaterThan(1.5).and(part.lessThan(3.5));
-  mat.colorNode = select(part.greaterThan(0.5).and(part.lessThan(1.5)), attribute('aSkin', 'vec3'), select(isPants, attribute('aPants', 'vec3'), attribute('aShirt', 'vec3')));
+  const mt = attribute('aMat', 'float');
+  const fold = sin(positionGeometry.y.mul(70.0)).mul(0.05).add(0.95);
+  mat.colorNode = select(mt.lessThan(0.5), attribute('aShirt', 'vec3').mul(fold),
+    select(mt.lessThan(1.5), attribute('aSkin', 'vec3'),
+      select(mt.lessThan(2.5), attribute('aPants', 'vec3').mul(fold), select(mt.lessThan(3.5), attribute('aHair', 'vec3'), attribute('aShoe', 'vec3')))));
+  mat.roughnessNode = select(mt.greaterThan(3.5), float(0.45), select(mt.greaterThan(2.5).and(mt.lessThan(3.5)), float(0.6), float(0.85)));
   preDeform(mat, () => {
     const ph = anim.x, mode = anim.y, amt = anim.z;
     const sw = sin(ph);
@@ -71,6 +105,12 @@ function pedMaterial() {
         const a = side.mul(sin(worldUniforms.uTime.mul(9.0).add(ph)).mul(0.35).add(2.7));
         p.assign(rotZ(p.sub(sh), a).add(sh));
         n.assign(rotZ(n, a));
+      }).ElseIf(mode.greaterThan(4.5), () => {
+        // chatting: hands gesture in front of the body
+        const a = sin(worldUniforms.uTime.mul(2.6).add(ph).add(side.mul(1.7))).mul(0.25).sub(0.55).mul(select(side.lessThan(0.0), float(1.0), float(0.5)));
+        const b = side.mul(-0.12);
+        p.assign(rotX(rotZ(p.sub(sh), b), a).add(sh));
+        n.assign(rotX(rotZ(n, b), a));
       }).ElseIf(mode.greaterThan(3.5), () => {
         // phone up to take a photo (right arm)
         const a = select(side.lessThan(0.0), float(-1.9), float(-0.3));
@@ -94,13 +134,14 @@ function pedMaterial() {
 }
 
 export class Pedestrians {
-  constructor(game, count = 280) {
+  constructor(game, count = 420) {
     this.game = game;
     this.count = count;
     this.rng = mulberry32(5150);
     const geo = buildPedGeometry();
     this.anim = new Float32Array(count * 3);
     const skin = new Float32Array(count * 3), pants = new Float32Array(count * 3), shirt = new Float32Array(count * 3);
+    const hair = new Float32Array(count * 3), shoe = new Float32Array(count * 3);
     const col = new THREE.Color();
     this.mesh = new THREE.InstancedMesh(geo, pedMaterial(), count);
     this.peds = [];
@@ -108,17 +149,26 @@ export class Pedestrians {
       col.set(pick(this.rng, SHIRTS)).toArray(shirt, i * 3);
       col.set(pick(this.rng, SKINS)).toArray(skin, i * 3);
       col.set(pick(this.rng, PANTS)).toArray(pants, i * 3);
+      col.set(pick(this.rng, HAIRS)).toArray(hair, i * 3);
+      col.set(pick(this.rng, SHOES)).toArray(shoe, i * 3);
       const p = {
         i, bi: 0, bj: 0, u: 0, dir: 1, speed: 1.2 + this.rng() * 0.6, phase: this.rng() * 6.28, mode: 0,
         modeT: 0, pos: new THREE.Vector3(), yaw: 0, flee: null, inset: 2 + this.rng() * 2.2, idleT: 0, scale: 0.92 + this.rng() * 0.16,
+        width: 0.88 + this.rng() * 0.3, pair: null,
       };
       this.peds.push(p);
       this._respawn(p, true);
+      // some people stop to chat in pairs
+      const prev = this.peds[i - 1];
+      if (prev && !prev.pair && this.rng() < 0.28) this._pairUp(prev, p);
     }
     geo.setAttribute('aAnim', new THREE.InstancedBufferAttribute(this.anim, 3));
     geo.setAttribute('aSkin', new THREE.InstancedBufferAttribute(skin, 3));
     geo.setAttribute('aPants', new THREE.InstancedBufferAttribute(pants, 3));
     geo.setAttribute('aShirt', new THREE.InstancedBufferAttribute(shirt, 3));
+    geo.setAttribute('aHair', new THREE.InstancedBufferAttribute(hair, 3));
+    geo.setAttribute('aShoe', new THREE.InstancedBufferAttribute(shoe, 3));
+    this.filmCD = 0;
     this.mesh.frustumCulled = false;
     this.mesh.castShadow = true;
     game.scene.add(this.mesh);
@@ -127,7 +177,28 @@ export class Pedestrians {
     this._s = new THREE.Vector3();
   }
 
+  _pairUp(a, b) {
+    b.bi = a.bi;
+    b.bj = a.bj;
+    b.inset = a.inset;
+    b.dir = a.dir;
+    b.u = a.u + 1.05;
+    a.pair = b;
+    b.pair = a;
+    a.mode = b.mode = 5;
+    a.idleT = b.idleT = 25 + this.rng() * 50;
+  }
+
+  _unpair(p) {
+    if (!p.pair) return;
+    const o = p.pair;
+    p.pair = o.pair = null;
+    if (o.mode === 5) o.mode = 0;
+    if (p.mode === 5) p.mode = 0;
+  }
+
   _respawn(p, initial) {
+    this._unpair(p);
     const pl = this.game.player ? this.game.player.pos : new THREE.Vector3();
     for (let t = 0; t < 25; t++) {
       const x = pl.x + (this.rng() * 2 - 1) * 260, z = pl.z + (this.rng() * 2 - 1) * 260;
@@ -169,9 +240,11 @@ export class Pedestrians {
       const d = p.pos.distanceTo(pos);
       if (d > radius) continue;
       if (kind === 'flee') {
+        this._unpair(p);
         p.flee = { from: pos.clone(), t: 6 + Math.random() * 3 };
         p.mode = 3;
       } else if (kind === 'cheer' && !p.flee) {
+        this._unpair(p);
         p.mode = Math.random() < 0.6 ? 2 : 4;
         p.modeT = 2.5 + Math.random() * 1.5;
         p.lookAt = pos.clone();
@@ -211,7 +284,15 @@ export class Pedestrians {
         const gy = this.game.city.groundHeight(p.pos.x, p.pos.z, 2);
         p.pos.y = gy;
       } else {
-        if (p.mode === 2 || p.mode === 4) {
+        if (p.mode === 5 && p.pair) {
+          // chatting: face the partner, break up after a while
+          p.idleT -= dt;
+          this._perimeterPos(p, p.pos);
+          const o = p.pair;
+          yaw = Math.atan2(o.pos.x - p.pos.x, o.pos.z - p.pos.z);
+          p.phase += dt;
+          if (p.idleT <= 0) this._unpair(p);
+        } else if (p.mode === 2 || p.mode === 4) {
           p.modeT -= dt;
           if (p.modeT <= 0) p.mode = 0;
           const to = new THREE.Vector3().subVectors(p.lookAt || pl, p.pos);
@@ -237,6 +318,18 @@ export class Pedestrians {
             } else p.idleT = 6 + this.rng() * 20;
           }
         }
+        // the hero swinging overhead: people stop to film or cheer
+        if ((p.mode === 0 || p.mode === 1) && this.filmCD <= 0) {
+          const pst = this.game.player.state;
+          if (pst === 'swing' || pst === 'air') {
+            const d2 = (p.pos.x - pl.x) ** 2 + (p.pos.z - pl.z) ** 2;
+            if (d2 < 30 * 30 && pl.y - p.pos.y > 6 && this.rng() < dt * 1.5) {
+              p.mode = this.rng() < 0.65 ? 4 : 2;
+              p.modeT = 2 + this.rng() * 2;
+              p.lookAt = pl.clone();
+            }
+          }
+        }
         // friendly wave when the hero walks by
         if (p.mode === 0 && this.game.player.state === 'ground') {
           const d2 = (p.pos.x - pl.x) ** 2 + (p.pos.z - pl.z) ** 2;
@@ -251,9 +344,11 @@ export class Pedestrians {
       const dx = p.pos.x - pl.x, dz = p.pos.z - pl.z;
       if (dx * dx + dz * dz > 300 * 300) this._respawn(p, false);
       q.setFromAxisAngle(yAxis, yaw);
-      s.setScalar(p.scale);
+      s.set(p.scale * p.width, p.scale, p.scale * (0.9 + p.width * 0.1));
       m.compose(p.pos, q, s);
       this.mesh.setMatrixAt(p.i, m);
+      // keep filming phones tracking the hero
+      if (p.mode === 4 && p.lookAt && (this.game.player.state === 'swing' || this.game.player.state === 'air')) p.lookAt.copy(pl);
       const amt = p.mode === 0 ? 1 : p.mode === 3 ? 1 : 0;
       this.anim[p.i * 3] = p.phase;
       this.anim[p.i * 3 + 1] = p.mode;

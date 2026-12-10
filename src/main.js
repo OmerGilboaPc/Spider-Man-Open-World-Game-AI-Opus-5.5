@@ -12,10 +12,13 @@ import { Environment } from './world/environment.js';
 import { Traffic } from './world/traffic.js';
 import { Pedestrians } from './world/pedestrians.js';
 import { Ambient } from './world/ambient.js';
+import { Pigeons } from './world/wildlife.js';
+import { Weather } from './world/weather.js';
 import { Player } from './player/player.js';
 import { CameraRig } from './player/cameraRig.js';
 import { Combat } from './combat/combat.js';
 import { Activities } from './activities/activities.js';
+import { MiniGames } from './activities/minigames.js';
 import { HUD } from './ui/hud.js';
 import { clamp } from './core/utils.js';
 
@@ -108,11 +111,14 @@ class Game {
     await setLoad(0.72, 'Filling the streets…');
     this.combat = new Combat(this);
     this.traffic = new Traffic(this);
-    this.peds = new Pedestrians(this);
+    this.peds = new Pedestrians(this, (localStorage.getItem('skyweaver-quality') || 'High') === 'Low' ? 260 : 420);
     this.ambient = new Ambient(this);
+    this.pigeons = new Pigeons(this);
+    this.weather = new Weather(this);
     await setLoad(0.85, 'Wiring up the city…');
     this.hud = new HUD(this);
     this.activities = new Activities(this);
+    this.minigames = new MiniGames(this);
     this._applyLevel(this.activities.save.level, true);
     this._applySettings();
 
@@ -218,7 +224,7 @@ class Game {
 
   // ------------------------------------------------------------- game hooks
   tryInteract() {
-    return this.activities.tryInteract();
+    return this.minigames.tryInteract() || this.activities.tryInteract();
   }
   hitstop(t) {
     this.hitstopT = Math.max(this.hitstopT, t);
@@ -227,16 +233,48 @@ class Game {
     this.slowmoScale = scale;
     this.slowmoT = dur;
   }
-  onStyle(name, xp) {
-    this.hud.style(name, xp);
-    this.styleXP += xp;
+  /** A stylish move. quiet moves add to the combo without a toast. */
+  onStyle(name, xp, quiet = false) {
+    if (!quiet) this.hud.style(name, xp);
+    this.styleXP += xp * 0.5;
     if (name.startsWith('Perfect')) this.player.focus = Math.min(3, this.player.focus + 0.1);
+    // combo: each move adds points and nudges the multiplier; the chain stays alive while you keep moving
+    const c = (this.combo ||= { pts: 0, mult: 1, t: 0, window: 3.5, n: 0, last: '' });
+    c.pts += xp * 10;
+    c.n++;
+    c.mult = Math.min(5, 1 + c.n * 0.12 + (name.startsWith('Perfect') ? 0.2 : 0));
+    c.t = 0;
+    c.last = name;
+    this.minigames?.onStyle?.(name, xp);
+  }
+  _updateCombo(dt) {
+    const c = this.combo;
+    if (!c || c.n === 0) return this.hud.combo(null);
+    const p = this.player;
+    // airborne movement keeps the chain, standing still on the ground drains it fast
+    const drain = p.state === 'ground' ? (p.vel.lengthSq() > 30 ? 1 : 2.5) : p.state === 'perch' ? 1.5 : 0.55;
+    c.t += dt * drain;
+    if (c.t >= c.window) {
+      const score = Math.round(c.pts * c.mult);
+      if (score >= 40) {
+        const xp = Math.round(score / 20);
+        this.activities.addXP(xp, 'Style Combo');
+        this.activities.save.bestCombo = Math.max(this.activities.save.bestCombo || 0, score);
+        this.minigames?.onComboBank?.(score);
+      }
+      this.combo = null;
+      this.hud.combo(null, score >= 40);
+      return;
+    }
+    this.hud.combo(c);
   }
   onCombatHit() {}
   onEnemyDown(e, kind) {
     this.styleXP += kind === 'finisher' ? 25 : 10;
   }
   onHeroLanding(pos, impact) {
+    if (impact > 12) this.pigeons.scare(pos, 18);
+    this.minigames.onLanding(impact);
     if (impact > 30) {
       const n = this.peds.react(pos, 18, 'cheer');
       if (n > 0) {
@@ -257,6 +295,7 @@ class Game {
       this.player.respawnT = 0.01;
       if (this.activities.crime) this.activities._endCrime(false);
     }, 900);
+    this.minigames.onHeroDown();
   }
   onLevelUp(level) {
     this._applyLevel(level);
@@ -372,9 +411,11 @@ class Game {
     this.player.update(gdt);
     this.combat.update(gdt);
     this.activities.update(gdt);
+    this.minigames.update(gdt);
     this._worldUpdate(gdt, true);
     this.cam.update(Math.max(gdt, dt * 0.35), this.player, input);
     this.hud.update(dt);
+    this._updateCombo(dt);
 
     // style xp trickle
     this.styleT += dt;
@@ -428,12 +469,17 @@ class Game {
       this.env.setShadowExtent(ext);
     }
     _shF.set(cam.position.x, Math.min(focus.y, cam.position.y), cam.position.z).addScaledVector(_shD, ext * 0.55);
-    if (!this.paused) this.env.update(dt, focus, _shF);
+    if (!this.paused) {
+      this.env.update(dt, focus, _shF);
+      this.weather.update(dt, this.camera);
+      this.weather.applyLighting(this.env);
+    }
     this.city.update(dt, worldUniforms.uTime.value, this.env.hours);
     this.city.setNight(worldUniforms.uNight.value);
     this.traffic.update(dt);
     this.peds.update(dt);
     this.ambient.update(dt);
+    this.pigeons.update(dt);
     this.fx.update(dt, this.renderer.domElement.height);
     this._updatePost(dt, playing);
   }

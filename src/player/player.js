@@ -66,6 +66,23 @@ export class Player {
     this.heading = new THREE.Vector3(0, 0, 1);
     this.respawnT = 0;
     this.speedLines = 0;
+    this.gliding = false;
+    this.glideT = 0;
+    this.flow = 0; // chained perfect moves: swing speed bonus
+    this.groundT = 0;
+    this.sling = null; // slingshot charge { t }
+    this.wings = new WebWings(game.scene);
+  }
+
+  /** 0..1 bonus from chained perfect moves, lost after touching the ground for a moment. */
+  get flowBonus() {
+    return Math.min(this.flow, 6) / 6;
+  }
+
+  _addFlow(n = 1) {
+    const before = Math.floor(this.flow);
+    this.flow = Math.min(6, this.flow + n);
+    if (Math.floor(this.flow) > before && this.flow >= 3) this.game.hud.flow?.(Math.floor(this.flow));
   }
 
   get speed() {
@@ -78,7 +95,8 @@ export class Player {
     this.state = s;
     this.stateT = 0;
     if (prev === 'swing') this.webR.release(), this.webL.release();
-    if (s !== 'air') this.diving = false;
+    if (s !== 'air') this.diving = false, this.gliding = false;
+    this.glideArmed = false;
     if (s === 'ground' || s === 'perch' || s === 'wall') this.zipCharges = this.stats.zipCharges;
   }
 
@@ -117,6 +135,9 @@ export class Player {
 
     this._scanPerch(dt);
     this._combatInput(dt, moveMag);
+    this._updateSling(dt);
+    this.groundT = this.state === 'ground' ? this.groundT + dt : 0;
+    if (this.groundT > 0.6 && this.flow > 0) this.flow = 0;
 
     const busy = this.action && this.action.lock;
     if (!busy) {
@@ -161,6 +182,13 @@ export class Player {
   // ---------------------------------------------------------------- ground
   _ground(dt, moveMag) {
     const input = this.game.input;
+    if (this.sling) {
+      this.vel.x = damp(this.vel.x, 0, 12, dt);
+      this.vel.z = damp(this.vel.z, 0, 12, dt);
+      this.vel.y -= G * dt;
+      this._move(dt);
+      return;
+    }
     const sprint = input.held('swing');
     const maxSpeed = sprint ? 17 : 9.5;
     const tx = this.moveDir.x * maxSpeed * moveMag, tz = this.moveDir.z * maxSpeed * moveMag;
@@ -207,14 +235,50 @@ export class Player {
       this.jumpHold -= dt;
       if (input.held('jump') && this.vel.y > 0) this.vel.y += 22 * dt;
     }
-    const g = this.diving ? G * 1.9 : G;
-    this.vel.y -= g * dt;
-    const term = this.diving ? -85 : -58;
-    if (this.vel.y < term) this.vel.y = damp(this.vel.y, term, 3, dt);
-    // air control
-    const ac = this.diving ? 6 : 11;
-    this.vel.x += this.moveDir.x * moveMag * ac * dt;
-    this.vel.z += this.moveDir.z * moveMag * ac * dt;
+    // web wings: hold jump while falling to glide
+    const gy0 = Math.max(0, this.game.city.groundHeight(this.pos.x, this.pos.z, this.pos.y));
+    const canGlide = this.jumpHold <= 0 && !this.diving && !this.action && this.pos.y - gy0 > 5;
+    if (input.pressed('jump')) this.glideArmed = true;
+    if (!this.gliding && canGlide && this.glideArmed && input.held('jump') && this.vel.y < -2) {
+      this.gliding = true;
+      this.glideT = 0;
+      // trade some of the fall for forward speed
+      const down = Math.min(-this.vel.y, 40);
+      const hx = Math.hypot(this.vel.x, this.vel.z);
+      const dir = hx > 1 ? _v3.set(this.vel.x / hx, 0, this.vel.z / hx) : _v3.set(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+      this.vel.x += dir.x * down * 0.45;
+      this.vel.z += dir.z * down * 0.45;
+      this.vel.y *= 0.4;
+      this.game.audio.whoosh(0.7);
+      this.game.onStyle?.('Web Wings', 2, true);
+    }
+    if (this.gliding && (!input.held('jump') || !canGlide)) this.gliding = false;
+    if (this.gliding) {
+      this.glideT += dt;
+      this.game.counters.glides = (this.game.counters.glides || 0) + dt;
+      // slow sink, steer the horizontal velocity, hold a cruising speed
+      this.vel.y = damp(this.vel.y, -4.2, 2.5, dt);
+      let hx = Math.hypot(this.vel.x, this.vel.z);
+      let ang = Math.atan2(this.vel.x, this.vel.z);
+      if (moveMag > 0.1) {
+        const want = Math.atan2(this.moveDir.x, this.moveDir.z);
+        let da = want - ang;
+        da = Math.atan2(Math.sin(da), Math.cos(da));
+        ang += clamp(da, -1.9 * dt, 1.9 * dt) * moveMag;
+      }
+      hx = clamp(damp(hx, Math.max(hx * 0.985, 24), 0.8, dt), 0, 46);
+      this.vel.x = Math.sin(ang) * hx;
+      this.vel.z = Math.cos(ang) * hx;
+    } else {
+      const g = this.diving ? G * 1.9 : G;
+      this.vel.y -= g * dt;
+      const term = this.diving ? -85 : -58;
+      if (this.vel.y < term) this.vel.y = damp(this.vel.y, term, 3, dt);
+      // air control
+      const ac = this.diving ? 6 : 11;
+      this.vel.x += this.moveDir.x * moveMag * ac * dt;
+      this.vel.z += this.moveDir.z * moveMag * ac * dt;
+    }
     const sh = Math.hypot(this.vel.x, this.vel.z);
     if (sh > 4) this.yaw = dampAngle(this.yaw, Math.atan2(this.vel.x, this.vel.z), 6, dt);
     else if (moveMag > 0.1) this.yaw = dampAngle(this.yaw, Math.atan2(this.moveDir.x, this.moveDir.z), 8, dt);
@@ -348,13 +412,19 @@ export class Player {
     this.game.counters.swings++;
     this.diving = false;
     this.flip = null;
-    // keep a little more momentum when catching a fall: convert some downward speed to forward
+    // keep momentum when catching a fall: convert downward speed to forward (a dive pays off)
     if (this.vel.y < -5) {
       const down = -this.vel.y;
       const h = this.heading;
-      this.vel.x += h.x * down * 0.25;
-      this.vel.z += h.z * down * 0.25;
+      const k = this.diving || down > 30 ? 0.42 : 0.25;
+      this.vel.x += h.x * Math.min(down * k, 26);
+      this.vel.z += h.z * Math.min(down * k, 26);
+      if (down > 32) {
+        this.game.onStyle?.('Dive Swing', 8);
+        this._addFlow(1);
+      }
     }
+    this.gliding = false;
     this.setState('swing');
     this.swingArm = _v.subVectors(a, this.pos).dot(_v2.set(-this.heading.z, 0, this.heading.x)) > 0 ? 'R' : 'L';
     const web = this.swingArm === 'R' ? this.webR : this.webL;
@@ -398,7 +468,7 @@ export class Player {
     const tl = tang.length();
     if (tl > 0.5 && below > 0.2) {
       tang.divideScalar(tl);
-      const pump = 13 * this.stats.swingSpeed * below * (0.6 + 0.4 * moveMag);
+      const pump = 13 * this.stats.swingSpeed * (1 + this.flowBonus * 0.18) * below * (0.6 + 0.4 * moveMag);
       v.addScaledVector(tang, pump * dt);
     }
     // forward assist toward heading
@@ -408,7 +478,7 @@ export class Player {
     v.z += h.z * 3.5 * dt;
     // speed cap
     const sp = v.length();
-    const cap = 58 * this.stats.swingSpeed;
+    const cap = 58 * this.stats.swingSpeed * (1 + this.flowBonus * 0.14);
     if (sp > cap) v.multiplyScalar(cap / sp);
 
     // reel in & ground clearance
@@ -459,13 +529,24 @@ export class Player {
       this._startFlip(-1, 0.55, timing > 0.6 ? 2 : 1);
       this.game.counters.swingJumps++;
       this.game.audio.whoosh(1);
-      if (timing > 0.6) this.game.onStyle?.('Perfect Swing Jump', 15);
+      if (timing > 0.6) {
+        this.game.onStyle?.('Perfect Swing Jump', 15);
+        this._addFlow(1);
+      } else this.game.onStyle?.('Swing Jump', 4, true);
     } else if (v.y > 0) {
-      v.y += 3.5;
-      v.x *= 1.06;
-      v.z *= 1.06;
-      if (sh > 25 && Math.random() < 0.5) this._startFlip(-1, 0.6);
-      this.game.audio.whoosh(0.6);
+      // releasing on the rising part of the arc carries the most speed
+      const perfect = this.stateT > 0.45 && v.y > 5 && v.y < 18 && sh > 14;
+      const k = perfect ? 1.13 : 1.06;
+      v.y += perfect ? 5 : 3.5;
+      v.x *= k;
+      v.z *= k;
+      if (perfect) {
+        this.game.onStyle?.('Perfect Release', 6);
+        this._addFlow(1);
+        this.game.fx.burst(this.pos.clone().setY(this.pos.y + 1), 12, { speed: 4, color: [0.5, 1, 0.95], size: 0.35, life: 0.4 });
+        this._startFlip(-1, 0.6);
+      } else if (sh > 25 && Math.random() < 0.5) this._startFlip(-1, 0.6);
+      this.game.audio.whoosh(perfect ? 0.9 : 0.6);
     }
     this.setState('air');
   }
@@ -493,9 +574,60 @@ export class Player {
     this.webL.attach(_v3, target.clone().addScaledVector(new THREE.Vector3(-dir.z, 0, dir.x), 3));
     setTimeout(() => this.webL.release(), 160);
     this.zipPoseT = 0.3;
+    this.game.onStyle?.('Web Zip', 2, true);
     this.game.audio.zip();
     this.game.cam.shake(0.25);
     this.game.input.rumble(0.2, 0.4, 90);
+  }
+
+  // ---------------------------------------------------------------- slingshot
+  _updateSling(dt) {
+    const sl = this.sling;
+    if (!sl) return;
+    const input = this.game.input;
+    if (this.state !== 'ground' && this.state !== 'perch') {
+      this.sling = null;
+      this.webL.release();
+      this.webR.release();
+      this.game.hud.progress(null);
+      return;
+    }
+    sl.t = Math.min(1.2, sl.t + dt);
+    const f = this.game.cam.forward(_v).setY(0).normalize();
+    this.yaw = dampAngle(this.yaw, Math.atan2(f.x, f.z), 10, dt);
+    const r = _v2.set(-f.z, 0, f.x);
+    // two anchor webs ahead, stretched like a slingshot band
+    const a = this.pos.clone().addScaledVector(f, 7).addScaledVector(r, 3.2).setY(this.pos.y + 3.5);
+    const b = this.pos.clone().addScaledVector(f, 7).addScaledVector(r, -3.2).setY(this.pos.y + 3.5);
+    this.rig.handWorld('R', _v3);
+    if (!this.webR.active) this.webR.attach(_v3, a);
+    this.rig.handWorld('L', _v3);
+    if (!this.webL.active) this.webL.attach(_v3, b);
+    this._slingA = a;
+    this._slingB = b;
+    const k = sl.t / 1.2;
+    this.game.hud.progress(k >= 1 ? 'Slingshot ready — release!' : 'Charging slingshot…', k);
+    if (k > 0.2) this.game.input.rumble(0.05 * k, 0.15 * k, 40);
+    if (!input.held('launch')) {
+      this.sling = null;
+      this.webL.release();
+      this.webR.release();
+      this.game.hud.progress(null);
+      if (sl.t < 0.25) return;
+      const up = 15 + 22 * k, fw = 16 + 26 * k;
+      this.vel.set(f.x * fw, up, f.z * fw);
+      this.setState('air');
+      this.jumpHold = 0;
+      this._startFlip(-1, 0.8, k > 0.95 ? 2 : 1);
+      this.game.audio.whoosh(1.5);
+      this.game.audio.zip();
+      this.game.cam.shake(0.5);
+      this.game.input.rumble(0.6, 0.8, 200);
+      this.game.fx.burst(this.pos.clone().setY(this.pos.y + 0.3), 30, { speed: 8, up: 2, color: [0.6, 0.6, 0.62], size: 0.7, life: 0.7, drag: 3 });
+      this.game.counters.slings = (this.game.counters.slings || 0) + 1;
+      this.game.onStyle?.(k > 0.95 ? 'Max Slingshot' : 'Slingshot', k > 0.95 ? 12 : 5);
+      if (k > 0.95) this._addFlow(1);
+    }
   }
 
   _scanPerch(dt) {
@@ -585,7 +717,10 @@ export class Player {
     this.game.audio.whoosh(1.2);
     this.game.cam.shake(0.3);
     this.game.input.rumble(0.3, 0.5, 120);
-    if (perfect) this.game.onStyle?.('Perfect Point Launch', 20);
+    if (perfect) {
+      this.game.onStyle?.('Perfect Point Launch', 20);
+      this._addFlow(1);
+    } else this.game.onStyle?.('Point Launch', 5, true);
     this.game.counters.launches++;
   }
 
@@ -615,6 +750,7 @@ export class Player {
     this.wall = w;
     this.setState('wall');
     this.game.counters.wallruns++;
+    if (this.vel.length() > 18) this.game.onStyle?.('Wall Run', 3, true);
     const n = w.n;
     // keep some of the incoming speed as upward momentum
     const sp = this.vel.length();
@@ -643,6 +779,7 @@ export class Player {
       this.vel.set(n.x * 13 + this.moveDir.x * 6, 14, n.z * 13 + this.moveDir.z * 6);
       this.setState('air');
       this._startFlip(1, 0.6);
+      this.game.onStyle?.('Wall Jump', 4, true);
       this.game.audio.jump();
       this.wall = null;
       return;
@@ -764,10 +901,13 @@ export class Player {
       this.game.audio.collect();
     }
     if (this.state === 'zip' || this.state === 'wall') return;
-    // point launch
-    if (input.pressed('launch') && this.highlightPerch && !this.action) {
-      this._startZip(this.highlightPerch);
-      return;
+    // point launch (or start charging a slingshot when there is nothing to launch to)
+    if (input.pressed('launch') && !this.action) {
+      if (this.highlightPerch) {
+        this._startZip(this.highlightPerch);
+        return;
+      }
+      if ((this.state === 'ground' || this.state === 'perch') && !this.inCombat) this.sling = { t: 0 };
     }
     if ((input.pressed('finisherL') || (input.held('finisherL') && input.pressed('scan'))) && this.focus >= 1) {
       const tgt = combat.findTarget(this.pos, this._aimDir(), 8);
@@ -821,7 +961,7 @@ export class Player {
         this.action.queued = true;
       } else this._attack();
     }
-    if (input.pressed('strike') && !this.game.tryInteract()) {
+    if (input.pressed('strike') && !this._miniShot() && !this.game.tryInteract()) {
       const tgt = combat.findTarget(this.pos, this._aimDir(), 30);
       if (tgt) {
         this.action = { type: 'strike', t: 0, dur: 1.2, target: tgt, lock: true };
@@ -833,7 +973,8 @@ export class Player {
         combat.webVehicle(this);
       }
     }
-    if (input.pressed('webShoot') && this.webShootCD <= 0) {
+    if (input.pressed('webShoot') && this.webShootCD <= 0 && this._miniShot()) this.webShootCD = 0.22;
+    else if (input.pressed('webShoot') && this.webShootCD <= 0) {
       const tgt = combat.findTarget(this.pos, this._aimDir(), 32);
       this.webShootCD = 0.22;
       if (tgt) {
@@ -844,6 +985,20 @@ export class Player {
         combat.webVehicle(this);
       }
     }
+  }
+
+  /** Web shot aimed at a mini-game target (drone, holo-targets). */
+  _miniShot() {
+    const hit = this.game.minigames?.onWebShot(this.pos, this._aimDir().normalize());
+    if (!hit) return false;
+    this.game.audio.thwip();
+    this.webPoseT = 0.25;
+    if (this.state !== 'swing') {
+      this.rig.handWorld('R', _v3);
+      this.webR.attach(_v3, hit);
+      this._miniWebT = 0.16;
+    }
+    return true;
   }
 
   _aimDir() {
@@ -983,6 +1138,7 @@ export class Player {
     if (this.invuln > 0 || this.respawnT > 0) return false;
     this.hp -= dmg;
     this.lastHurtT = 0;
+    this.game.minigames?.onHeroHurt();
     this.invuln = 0.5;
     this.game.audio.hurt();
     this.game.cam.shake(0.6);
@@ -1040,6 +1196,9 @@ export class Player {
     } else if (a && a.type === 'dodge') {
       pose = Poses.jump();
       rate = 20;
+    } else if (this.sling) {
+      pose = Poses.slingshot(this.sling.t / 1.2);
+      rate = 12;
     } else if (st === 'ground') {
       if (this.landT < 0.32) {
         pose = Poses.crouchLand();
@@ -1050,6 +1209,13 @@ export class Player {
         pose = Poses.run(this.runPhase, clamp(sh / 9, 0.3, 1), sprint ? 1 : 0);
         rate = 18;
       } else pose = Poses.heroIdle(this.animT);
+    } else if (st === 'air' && this.gliding) {
+      pose = Poses.glide(this.animT);
+      // lie flat, head toward travel, chest to the ground; bank into turns
+      const hv = _v3.set(v.x, 0, v.z);
+      if (hv.lengthSq() > 0.5) up.copy(hv).normalize().multiplyScalar(0.94).setY(0.34).normalize();
+      fwd.set(up.x * up.y, up.y * up.y - 1, up.z * up.y).normalize();
+      rate = 8;
     } else if (st === 'air') {
       if (this.diving) {
         pose = Poses.dive(this.animT);
@@ -1127,6 +1293,8 @@ export class Player {
     }
     rig.update(dt, rate);
     rig.root.updateMatrixWorld(true);
+    if (this._miniWebT > 0 && (this._miniWebT -= dt) <= 0 && this.state !== 'swing') this.webR.release();
+    this.wings.update(dt, this.gliding && st === 'air' && !this.flip, rig);
 
     // web lines follow hands
     const hR = rig.handWorld('R', new THREE.Vector3());
@@ -1137,6 +1305,9 @@ export class Player {
     } else if (st === 'zip') {
       this.webR.update(dt, hR, this.zipTarget.pos);
       this.webL.update(dt, hL, this.zipTarget.pos);
+    } else if (this.sling && this._slingA) {
+      this.webR.update(dt, hR, this._slingA);
+      this.webL.update(dt, hL, this._slingB);
     } else if (!(this.action && this.action.type === 'strike')) {
       this.webR.update(dt, hR, null);
       this.webL.update(dt, hL, null);
@@ -1146,5 +1317,41 @@ export class Player {
 
   get offIsland() {
     return Math.abs(this.pos.x) > ISLAND || Math.abs(this.pos.z) > ISLAND;
+  }
+}
+
+// Translucent web membranes between arms and body while gliding.
+class WebWings {
+  constructor(scene) {
+    const geo = new THREE.BufferGeometry();
+    this.pos = new Float32Array(2 * 4 * 3);
+    geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3));
+    const uv = new Float32Array([0, 0, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1]);
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    geo.setIndex([0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6]);
+    const mat = new THREE.MeshBasicMaterial({ color: 0x7ff9ee, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending, fog: false });
+    this.mesh = new THREE.Mesh(geo, mat);
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = 5;
+    scene.add(this.mesh);
+    this.k = 0;
+    this._a = new THREE.Vector3();
+  }
+  update(dt, on, rig) {
+    this.k = damp(this.k, on ? 1 : 0, on ? 6 : 10, dt);
+    this.mesh.material.opacity = this.k * 0.32;
+    this.mesh.visible = this.k > 0.02;
+    if (!this.mesh.visible) return;
+    const j = rig.j, P = this.pos, a = this._a;
+    const put = (i, v) => { P[i * 3] = v.x; P[i * 3 + 1] = v.y; P[i * 3 + 2] = v.z; };
+    // per side: shoulder, hand, knee, hip
+    const sides = [[j.shL, 'L', j.knL, j.thL], [j.shR, 'R', j.knR, j.thR]];
+    sides.forEach(([sh, hs, kn, th], s) => {
+      put(s * 4, sh.getWorldPosition(a));
+      put(s * 4 + 1, rig.handWorld(hs, a));
+      put(s * 4 + 2, kn.getWorldPosition(a));
+      put(s * 4 + 3, th.getWorldPosition(a));
+    });
+    this.mesh.geometry.attributes.position.needsUpdate = true;
   }
 }

@@ -18,7 +18,7 @@ const KEYS = [
   [5.7, '#1c2b58', '#d98466', '#ff9468', 0.5, '#5d6c9c', '#3a3134', 0.45, 1.0, '#f09a7c', '#4a3d5c', 1.25, 0.02],
   [7.0, '#3a6bb4', '#f1c7a0', '#ffcf9c', 1.6, '#8daedb', '#5b524a', 0.5, 0.85, '#fff0df', '#8a8ea8', 1.2, 0.072],
   [9.5, '#2c6ac2', '#b7d3ee', '#fff0dc', 2.7, '#bccbdc', '#998a76', 0.78, 0.78, '#ffffff', '#a4adc0', 0.95, 0.12],
-  [12.0, '#2864bf', '#b2d0ee', '#fff2e0', 2.9, '#bfcddd', '#9c8c78', 0.8, 0.74, '#ffffff', '#a8b2c4', 0.9, 0.128],
+  [12.0, '#2864bf', '#b2d0ee', '#fff2e0', 2.9, '#bfcddd', '#9c8c78', 0.8, 0.8, '#ffffff', '#a8b2c4', 0.9, 0.128],
   [15.5, '#2b63ba', '#b9d2eb', '#ffecd2', 2.7, '#bcc9da', '#9a8874', 0.78, 0.76, '#fffaf0', '#a3a9bc', 0.95, 0.12],
   [17.4, '#2c5eb0', '#e9c9a6', '#ffb466', 2.3, '#8fa8d4', '#5f4d42', 0.52, 0.8, '#ffd7a8', '#7c7290', 0.7, 0.096],
   [18.7, '#24428a', '#f79a62', '#ff7c3c', 1.5, '#6f78ae', '#4a3838', 0.46, 0.92, '#ff9d6a', '#5a4466', 0.85, 0.056],
@@ -169,6 +169,11 @@ function skyColor(U, rdIn, skyline) {
     } else {
       col.assign(mix(col, U.uHorizon.mul(0.85), smoothstep(0.0, -0.06, y)));
     }
+    // overcast: a flat grey ceiling replaces the blue sky
+    const cl = worldUniforms.uCloud;
+    const lum = dot(col, vec3(0.3, 0.59, 0.11));
+    const grey = vec3(lum).mul(0.7).add(U.uHorizon.mul(0.18)).add(vec3(0.05, 0.055, 0.06).mul(worldUniforms.uNight.oneMinus()));
+    col.assign(mix(col, grey, cl.mul(0.85).mul(smoothstep(-0.1, 0.1, y))));
     return col;
   })();
 }

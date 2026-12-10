@@ -1408,10 +1408,10 @@ export class City {
     // clustered, noise-displaced blobs with soft spherical normals and baked occlusion
     const rng = mulberry32(seed);
     const parts = [];
-    const blobs = [[0, 0, 0, 2.3]];
-    for (let i = 0; i < 11; i++) {
-      const a = rng() * Math.PI * 2, e = (rng() - 0.35) * 1.4, d = 1.5 + rng() * 0.9;
-      blobs.push([Math.cos(a) * Math.cos(e) * d, Math.sin(e) * d * 0.8, Math.sin(a) * Math.cos(e) * d, 0.9 + rng() * 0.8]);
+    const blobs = [[0, 0, 0, 2.1]];
+    for (let i = 0; i < 22; i++) {
+      const a = rng() * Math.PI * 2, e = (rng() - 0.35) * 1.5, d = 1.6 + rng() * 1.1;
+      blobs.push([Math.cos(a) * Math.cos(e) * d, Math.sin(e) * d * 0.8, Math.sin(a) * Math.cos(e) * d, 0.6 + rng() * 0.7]);
     }
     for (const [x, y, z, r] of blobs) {
       const g = new THREE.IcosahedronGeometry(r, 2);
@@ -1427,8 +1427,8 @@ export class City {
     for (let i = 0; i < pos.count; i++) {
       v.fromBufferAttribute(pos, i);
       n.fromBufferAttribute(nor, i);
-      const d = valueNoise(v.x * 1.3 + off, v.z * 1.3 + v.y * 0.9) * 0.7 + valueNoise(v.x * 3.1 + v.y * 2.3, v.z * 3.1 + off) * 0.3;
-      v.addScaledVector(n, (d - 0.5) * 1.1);
+      const d = valueNoise(v.x * 1.3 + off, v.z * 1.3 + v.y * 0.9) * 0.6 + valueNoise(v.x * 3.1 + v.y * 2.3, v.z * 3.1 + off) * 0.25 + valueNoise(v.x * 7.3 + off, v.z * 7.1 + v.y * 5.3) * 0.15;
+      v.addScaledVector(n, (d - 0.5) * 1.25);
       pos.setXYZ(i, v.x, v.y, v.z);
       sph.copy(v).multiply(new THREE.Vector3(1, 1.3, 1)).normalize();
       n.lerp(sph, 0.75).normalize();
