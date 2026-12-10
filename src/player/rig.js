@@ -75,7 +75,7 @@ export class Rig {
     j.head.position.y = 0.08;
     for (const [s, sh, el] of [[1, j.shL, j.elL], [-1, j.shR, j.elR]]) {
       j.chest.add(sh);
-      sh.position.set(s * 0.215, 0.19, 0);
+      sh.position.set(s * (type === 'hero' ? 0.232 : 0.215), 0.19, 0);
       sh.add(el);
       el.position.y = -0.29;
     }

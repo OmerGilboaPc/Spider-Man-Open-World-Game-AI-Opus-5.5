@@ -139,7 +139,7 @@ export function buildBodyGeometry({ bulk = 1, belly = 0, heroic = false } = {}) 
     const ak = (y) => (heroic ? interpTable(HERO_ARM, y, 1) : 1);
     // biceps bulge to the front, triceps to the back
     const arm = ARM.map((r) => [r[0], r[1] * bulk * ak(r[0]), r[2] * bulk * ak(r[0]) * (heroic && r[0] > 1.12 && r[0] < 1.3 ? 1.06 : 1), r[3] * bulk * ak(r[0]), 0, r[4]]);
-    tube(out, arm, s * 0.215, 16, 1, () => 2.1, armW);
+    tube(out, arm, s * (heroic ? 0.232 : 0.215), 16, 1, () => 2.1, armW);
     const legW = (r) => {
       const [a, b, wb] = r[5];
       const na = a === 'hips' ? 'hips' : a + side, nb = b + side;
@@ -317,7 +317,7 @@ function heroSurface(partN) {
   const bq = abs(p.x).div(0.06).add(abs(p.y.sub(1.3)).div(0.075));
   lines = lines.add(back.mul(aaLine(abs(bq.sub(1.0)).mul(0.06), lw)));
   // outer limb lines
-  const ra = p.xz.sub(vec2(sx.mul(0.215), 0.0));
+  const ra = p.xz.sub(vec2(sx.mul(0.232), 0.0));
   lines = lines.add(isA.mul(step(0.96, p.y)).mul(step(0.0, ra.x.mul(sx))).mul(aaLine(abs(ra.y), lw)));
   const rl = p.xz.sub(vec2(sx.mul(0.1), 0.0));
   lines = lines.add(isL.mul(step(0.28, p.y)).mul(step(p.y, 0.95)).mul(step(0.0, rl.x.mul(sx))).mul(aaLine(abs(rl.y), lw)));

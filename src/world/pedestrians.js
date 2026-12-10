@@ -61,28 +61,32 @@ function buildPedGeometry() {
   }
   let total = 0;
   for (const g of parts) total += g.attributes.position.count;
-  const pos = new Float32Array(total * 3), nor = new Float32Array(total * 3), part = new Float32Array(total), mat = new Float32Array(total);
+  // part id and material id share one vertex buffer (WebGPU allows only 8 per draw)
+  const pos = new Float32Array(total * 3), nor = new Float32Array(total * 3), pm = new Float32Array(total * 2);
   let o = 0;
   for (const g of parts) {
     pos.set(g.attributes.position.array, o * 3);
     nor.set(g.attributes.normal.array, o * 3);
-    part.set(g.attributes.aPart.array, o);
-    mat.set(g.attributes.aMat.array, o);
-    o += g.attributes.position.count;
+    const n = g.attributes.position.count;
+    for (let k = 0; k < n; k++) {
+      pm[(o + k) * 2] = g.attributes.aPart.array[k];
+      pm[(o + k) * 2 + 1] = g.attributes.aMat.array[k];
+    }
+    o += n;
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
-  geo.setAttribute('aPart', new THREE.BufferAttribute(part, 1));
-  geo.setAttribute('aMat', new THREE.BufferAttribute(mat, 1));
+  geo.setAttribute('aPM', new THREE.BufferAttribute(pm, 2));
   return geo;
 }
 
 function pedMaterial() {
   const mat = new THREE.MeshStandardNodeMaterial({ roughness: 0.8 });
-  const part = attribute('aPart', 'float'), anim = attribute('aAnim', 'vec3');
+  const pmA = attribute('aPM', 'vec2');
+  const part = pmA.x, anim = attribute('aAnim', 'vec3');
   const isPants = part.greaterThan(1.5).and(part.lessThan(3.5));
-  const mt = attribute('aMat', 'float');
+  const mt = pmA.y;
   const fold = sin(positionGeometry.y.mul(70.0)).mul(0.05).add(0.95);
   mat.colorNode = select(mt.lessThan(0.5), attribute('aShirt', 'vec3').mul(fold),
     select(mt.lessThan(1.5), attribute('aSkin', 'vec3'),
@@ -140,17 +144,19 @@ export class Pedestrians {
     this.rng = mulberry32(5150);
     const geo = buildPedGeometry();
     this.anim = new Float32Array(count * 3);
-    const skin = new Float32Array(count * 3), pants = new Float32Array(count * 3), shirt = new Float32Array(count * 3);
-    const hair = new Float32Array(count * 3), shoe = new Float32Array(count * 3);
+    // all per-person colours in one interleaved instance buffer: shirt, skin, pants, hair, shoes
+    const cols = new Float32Array(count * 15);
+    const shirt = { o: 0 }, skin = { o: 3 }, pants = { o: 6 }, hair = { o: 9 }, shoe = { o: 12 };
+    const put = (c, slot, i) => c.toArray(cols, i * 15 + slot.o);
     const col = new THREE.Color();
     this.mesh = new THREE.InstancedMesh(geo, pedMaterial(), count);
     this.peds = [];
     for (let i = 0; i < count; i++) {
-      col.set(pick(this.rng, SHIRTS)).toArray(shirt, i * 3);
-      col.set(pick(this.rng, SKINS)).toArray(skin, i * 3);
-      col.set(pick(this.rng, PANTS)).toArray(pants, i * 3);
-      col.set(pick(this.rng, HAIRS)).toArray(hair, i * 3);
-      col.set(pick(this.rng, SHOES)).toArray(shoe, i * 3);
+      put(col.set(pick(this.rng, SHIRTS)), shirt, i);
+      put(col.set(pick(this.rng, SKINS)), skin, i);
+      put(col.set(pick(this.rng, PANTS)), pants, i);
+      put(col.set(pick(this.rng, HAIRS)), hair, i);
+      put(col.set(pick(this.rng, SHOES)), shoe, i);
       const p = {
         i, bi: 0, bj: 0, u: 0, dir: 1, speed: 1.2 + this.rng() * 0.6, phase: this.rng() * 6.28, mode: 0,
         modeT: 0, pos: new THREE.Vector3(), yaw: 0, flee: null, inset: 2 + this.rng() * 2.2, idleT: 0, scale: 0.92 + this.rng() * 0.16,
@@ -163,11 +169,12 @@ export class Pedestrians {
       if (prev && !prev.pair && this.rng() < 0.28) this._pairUp(prev, p);
     }
     geo.setAttribute('aAnim', new THREE.InstancedBufferAttribute(this.anim, 3));
-    geo.setAttribute('aSkin', new THREE.InstancedBufferAttribute(skin, 3));
-    geo.setAttribute('aPants', new THREE.InstancedBufferAttribute(pants, 3));
-    geo.setAttribute('aShirt', new THREE.InstancedBufferAttribute(shirt, 3));
-    geo.setAttribute('aHair', new THREE.InstancedBufferAttribute(hair, 3));
-    geo.setAttribute('aShoe', new THREE.InstancedBufferAttribute(shoe, 3));
+    const ib = new THREE.InstancedInterleavedBuffer(cols, 15);
+    geo.setAttribute('aShirt', new THREE.InterleavedBufferAttribute(ib, 3, 0));
+    geo.setAttribute('aSkin', new THREE.InterleavedBufferAttribute(ib, 3, 3));
+    geo.setAttribute('aPants', new THREE.InterleavedBufferAttribute(ib, 3, 6));
+    geo.setAttribute('aHair', new THREE.InterleavedBufferAttribute(ib, 3, 9));
+    geo.setAttribute('aShoe', new THREE.InterleavedBufferAttribute(ib, 3, 12));
     this.filmCD = 0;
     this.mesh.frustumCulled = false;
     this.mesh.castShadow = true;
