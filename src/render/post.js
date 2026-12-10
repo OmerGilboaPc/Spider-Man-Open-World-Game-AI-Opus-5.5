@@ -116,14 +116,16 @@ export class FramePipeline {
         gi.sliceCount.value = settings.half ? 1 : 2;
         gi.stepCount.value = settings.half ? 10 : 12;
         gi.radius.value = 9;
-        gi.giIntensity.value = 0.9;
-        gi.aoIntensity.value = 1.1;
+        gi.giIntensity.value = 8;
+        gi.aoIntensity.value = 1.0;
         gi.thickness.value = 1.5;
         gi.useTemporalFiltering = settings.taa;
         this.gi = gi;
         this._disposables.push(gi);
-        const occ = mix(gi.a, float(1), glowKeep(color));
-        lit = vec4(color.rgb.mul(occ).add(albedo.rgb.mul(gi.rgb)), color.a);
+        // the node itself is the AO texture; the bounce light is a separate (RGB 11/11/10) texture
+        const giAO = gi.getAONode().r, giLight = gi.getGINode().rgb;
+        const occ = mix(giAO, float(1), glowKeep(color));
+        lit = vec4(color.rgb.mul(occ).add(albedo.rgb.mul(giLight)), color.a);
       } else if (settings.ao) {
         const aoPass = ao(depth, normal, camera);
         aoPass.resolutionScale = 0.5;
@@ -137,18 +139,23 @@ export class FramePipeline {
         // sharp mirror trace; glossiness and Fresnel are applied here from the G-buffer
         // (the node's own roughness blur samples mip levels that are not always written)
         const litTex = convertToTexture(lit);
-        const refl = ssr(litTex, depth, normal, { metalnessNode: normalTex.a, roughnessNode: float(0), reflectNonMetals: true, camera });
+        // only glossy pixels trace (the node skips pixels whose 'metalness' input is 0) and the traced
+        // colour comes back unweighted; Fresnel and metalness are applied here from the G-buffer
+        const rough = albedo.a, metal = normalTex.a;
+        const gloss = smoothstep(0.5, 0.05, rough);
+        const refl = ssr(litTex, depth, normal, { metalnessNode: gloss, roughnessNode: float(0), reflectNonMetals: false, camera });
         refl.maxDistance.value = 180;
         refl.thickness.value = 1.2;
         refl.resolutionScale = 0.5;
         refl.quality.value = settings.half ? 0.3 : 0.5;
         this.ssr = refl;
         this._disposables.push(refl);
-        const rough = albedo.a, metal = normalTex.a;
         const nz = clamp(unpackRGBToNormal(normalTex.rgb).z, 0.0, 1.0);
         const fres = mix(pow(nz.oneMinus(), 5.0).mul(0.96).add(0.04), float(1.0), metal);
-        const w = clamp(refl.a, 0.0, 1.0).mul(smoothstep(0.55, 0.06, rough)).mul(fres);
-        lit = vec4(mix(litTex.rgb, max(refl.rgb, vec3(0.0)), w), 1.0);
+        const hit = step(0.001, refl.a);
+        // a screen-space hit replaces part of the (occluded) environment reflection already in the colour
+        const keep = hit.mul(gloss).mul(fres).mul(0.6).oneMinus();
+        lit = vec4(litTex.rgb.mul(keep).add(max(refl.rgb, vec3(0.0)).mul(fres)), 1.0);
       }
       if (settings.taa) {
         const t = traa(lit, depth, scenePass.getTextureNode('velocity'), camera);
