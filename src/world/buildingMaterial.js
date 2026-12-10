@@ -545,7 +545,7 @@ function proceduralFacade(S, P) {
     const farInterior = vec3(0.5, 0.48, 0.45).mul(U.uInterior).mul(0.4).add(lightCol.mul(0.38).mul(lit));
     interior.assign(mix(interior, farInterior, far));
     interior.mulAssign(mix(1.0, 0.35, tinted));
-    interior.mulAssign(select(store, U.uNight.oneMinus().add(1.2), float(1.0)));
+    interior.mulAssign(select(store, mix(float(1.25), float(1.45), U.uNight), float(1.0)));
     // mullions
     const mull = float(0.0).toVar();
     If(isStone.or(isBrick), () => {

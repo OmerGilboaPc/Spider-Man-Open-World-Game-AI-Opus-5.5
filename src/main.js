@@ -171,11 +171,8 @@ class Game {
     this._shExt = 0;
     this.renderer.shadowMap.enabled = Q.shadows;
     this.env.sun.castShadow = Q.shadows;
-    if (this.env.sun.shadow.mapSize.x !== Q.shadow) {
-      this.env.sun.shadow.mapSize.set(Q.shadow, Q.shadow);
-      this.env.sun.shadow.map?.dispose();
-      this.env.sun.shadow.map = null;
-    }
+    // the node renderer resizes its shadow map from mapSize (disposing it here would leave the light unshadowed)
+    this.env.sun.shadow.mapSize.set(Q.shadow, Q.shadow);
     this.scene.traverse((o) => {
       if (o.material) o.material.needsUpdate = true;
     });
