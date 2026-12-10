@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { Rig, Poses } from '../player/rig.js';
 import { clamp, damp, dampAngle, mulberry32 } from '../core/utils.js';
 import { glowTexture } from '../world/materials.js';

@@ -1,5 +1,9 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { worldUniforms } from '../world/materials.js';
+import {
+  attribute, uniform, positionGeometry, normalGeometry, positionView, normalView, materialEmissive, vec2, vec3, vec4, float, fract, floor, dot, abs, max, min,
+  select, length, clamp, smoothstep, step, mix, pow, sin, normalize, fwidth, dFdx, dFdy, cross, sign,
+} from 'three/tsl';
 
 // Continuous skinned body for the procedural rig.
 // The bind pose matches Rig's joint layout: arms hanging along -Y, character facing +Z, left is +X.
@@ -148,6 +152,7 @@ export function buildHeadGeometry(r = 0.115) {
     p.setXYZ(i, v.x, v.y + 0.1, v.z + 0.008);
   }
   g.computeVertexNormals();
+  g.setAttribute('aPart', new THREE.Float32BufferAttribute(new Float32Array(p.count), 1));
   return g;
 }
 
@@ -175,24 +180,118 @@ export function buildLensGeometry(s, grow = 0) {
   return g;
 }
 
-const COMMON = /* glsl */ `
-varying vec3 vRest;
-varying vec3 vRestN;
-varying float vPart;
-uniform float uNight;
-float hb21(vec2 p) { p = fract(p * vec2(233.34, 851.73)); p += dot(p, p + 23.45); return fract(p.x * p.y); }
+const hb21 = (p) => {
+  const p1 = fract(p.mul(vec2(233.34, 851.73)));
+  const p2 = p1.add(dot(p1, p1.add(23.45)));
+  return fract(p2.x.mul(p2.y));
+};
 // distance to the nearest hex edge (0 on the edge, ~0.5 at the centre); id in .yz
-vec3 hexEdge(vec2 p) {
-  const vec2 s = vec2(1.0, 1.7320508);
-  vec4 hc = floor(vec4(p, p - vec2(0.5, 1.0)) / s.xyxy) + 0.5;
-  vec4 h = vec4(p - hc.xy * s, p - (hc.zw + 0.5) * s);
-  vec4 q = dot(h.xy, h.xy) < dot(h.zw, h.zw) ? vec4(h.xy, hc.xy) : vec4(h.zw, hc.zw + 0.5);
-  vec2 a = abs(q.xy);
-  return vec3(0.5 - max(dot(a, s * 0.5), a.x), q.zw);
+const hexEdge = (p) => {
+  const s = vec2(1.0, 1.7320508);
+  const hc = floor(vec4(p, p.sub(vec2(0.5, 1.0))).div(vec4(s, s))).add(0.5);
+  const h = vec4(p.sub(hc.xy.mul(s)), p.sub(hc.zw.add(0.5).mul(s)));
+  const q = select(dot(h.xy, h.xy).lessThan(dot(h.zw, h.zw)), vec4(h.xy, hc.xy), vec4(h.zw, hc.zw.add(0.5)));
+  const a = abs(q.xy);
+  return vec3(float(0.5).sub(max(dot(a, s.mul(0.5)), a.x)), q.zw);
+};
+const sdSeg = (p, a, b) => {
+  const pa = p.sub(a), ba = b.sub(a);
+  return length(pa.sub(ba.mul(clamp(dot(pa, ba).div(dot(ba, ba)), 0.0, 1.0))));
+};
+const aaLine = (d, w) => smoothstep(w, w.add(fwidth(d).mul(1.5)), d).oneMinus();
+
+function heroSurface(partN) {
+  const p = positionGeometry; // rest pose (before skinning)
+  const n = normalize(normalGeometry);
+  const an0 = pow(abs(n), vec3(4.0));
+  const an = an0.div(dot(an0, vec3(1.0)));
+  const hs = 1.0 / 0.022;
+  const hX = hexEdge(p.zy.mul(hs)), hY = hexEdge(p.xz.mul(hs)), hZ = hexEdge(p.xy.mul(hs));
+  const edge = hX.x.mul(an.x).add(hY.x.mul(an.y)).add(hZ.x.mul(an.z));
+  const hid = select(an.x.greaterThan(max(an.y, an.z)), hX.yz, select(an.y.greaterThan(an.z), hY.yz, hZ.yz));
+  const fw = fwidth(edge).add(1e-4);
+  const lat = smoothstep(0.05, fw.mul(1.5).add(0.05), edge).oneMinus();
+  const cell = hb21(hid);
+  const part = floor(partN.add(0.5));
+  const isT = step(part, 0.5), isA = step(0.5, part).mul(step(part, 1.5)), isL = step(1.5, part);
+  const sx = select(p.x.lessThan(0.0), float(-1.0), float(1.0));
+  // zones
+  const gaunt = isA.mul(smoothstep(0.955, 0.965, p.y).oneMinus());
+  const boot = isL.mul(smoothstep(0.265, 0.275, p.y).oneMinus());
+  const knee = isL.mul(smoothstep(0.03, 0.036, length(vec2(p.y.sub(0.5), max(p.z, 0.0).mul(0.4)))).oneMinus()).mul(step(0.03, p.z));
+  const side = isT.mul(smoothstep(0.112, 0.12, abs(p.x))).mul(step(1.0, p.y)).mul(step(p.y, 1.3)).mul(step(0.06, abs(p.z).sub(0.02)).oneMinus());
+  const accent = clamp(gaunt.add(boot).add(side).add(knee), 0.0, 1.0);
+  const belt = isT.mul(step(0.945, p.y)).mul(step(p.y, 0.98));
+  // base: deep navy weave, lattice ridges catch the light
+  const base = mix(vec3(0.02, 0.028, 0.06), vec3(0.03, 0.038, 0.075), cell);
+  let col = mix(base, vec3(0.075, 0.095, 0.16), lat);
+  let rough = mix(0.62, 0.32, lat);
+  let metal = mix(0.05, 0.4, lat);
+  // orange armour plates with seams
+  const seam = isA.mul(smoothstep(0.0, 0.004, abs(p.y.sub(0.89))).oneMinus()).add(isL.mul(smoothstep(0.0, 0.004, abs(p.y.sub(0.18))).oneMinus()));
+  const acc = vec3(0.6, 0.15, 0.03).mul(cell.mul(0.15).add(0.85)).mul(seam.mul(0.7).oneMinus());
+  col = mix(col, acc, accent);
+  rough = mix(rough, 0.3, accent);
+  metal = mix(metal, 0.45, accent);
+  col = mix(col, vec3(0.012, 0.014, 0.02), belt);
+  metal = mix(metal, 0.7, belt);
+  rough = mix(rough, 0.25, belt);
+  // height field: raised rubberised web + muscle definition (pecs, sternum, abs, deltoids)
+  const fr = isT.mul(smoothstep(0.03, 0.07, p.z));
+  const pecY = p.x.mul(p.x).mul(1.6).add(1.235);
+  const pec = smoothstep(0.0, 0.014, abs(p.y.sub(pecY))).oneMinus().mul(step(abs(p.x), 0.16));
+  const stern = smoothstep(0.0, 0.008, abs(p.x)).oneMinus().mul(step(1.2, p.y)).mul(step(p.y, 1.4));
+  const absL = smoothstep(0.0, 0.006, abs(p.x)).oneMinus().mul(step(0.99, p.y)).mul(step(p.y, 1.21));
+  let absR = float(0.0);
+  for (let i = 0; i < 3; i++) absR = absR.add(smoothstep(0.0, 0.007, abs(p.y.sub(1.06 + 0.05 * i))).oneMinus().mul(step(abs(p.x), 0.075)));
+  const delt = isA.mul(smoothstep(0.0, 0.012, abs(p.y.sub(1.27).sub(abs(p.z).mul(0.25)))).oneMinus());
+  const height = lat.mul(0.55)
+    .sub(fr.mul(pec.add(stern.mul(0.8)).add(absL.mul(0.7)).add(absR.mul(0.7))).add(delt.mul(0.6)).mul(accent.mul(0.5).oneMinus()))
+    .sub(seam.mul(0.8));
+  // energy lines
+  const lw = float(0.0035);
+  const front = isT.mul(smoothstep(0.02, 0.05, p.z));
+  // chest chevron + diamond emblem (front)
+  const d = min(sdSeg(p.xy, vec2(0.16, 1.39), vec2(0.0, 1.22)), sdSeg(p.xy, vec2(-0.16, 1.39), vec2(0.0, 1.22)));
+  const dq = abs(p.x).div(0.045).add(abs(p.y.sub(1.3)).div(0.055));
+  const dia = abs(dq.sub(1.0)).mul(0.045);
+  const emb = smoothstep(0.0, 0.03, dq.sub(0.55)).oneMinus();
+  let lines = front.mul(aaLine(d, lw)).add(front.mul(aaLine(dia, lw.mul(0.9)))).add(front.mul(emb).mul(0.6));
+  // spine line on the back
+  const back = isT.mul(step(p.z, -0.03)).mul(step(1.0, p.y)).mul(step(p.y, 1.44));
+  lines = lines.add(back.mul(aaLine(abs(p.x), lw)));
+  // outer limb lines
+  const ra = p.xz.sub(vec2(sx.mul(0.215), 0.0));
+  lines = lines.add(isA.mul(step(0.96, p.y)).mul(step(0.0, ra.x.mul(sx))).mul(aaLine(abs(ra.y), lw)));
+  const rl = p.xz.sub(vec2(sx.mul(0.1), 0.0));
+  lines = lines.add(isL.mul(step(0.28, p.y)).mul(step(p.y, 0.95)).mul(step(0.0, rl.x.mul(sx))).mul(aaLine(abs(rl.y), lw)));
+  // gauntlet web-shooter rings
+  lines = lines.add(isA.mul(aaLine(abs(p.y.sub(0.82)), float(0.003))));
+  // sparse glowing lattice cells in diagonal bands
+  const bandG = step(0.93, fract(p.y.add(p.x.mul(0.6)).mul(3.0))).mul(step(0.7, cell));
+  lines = clamp(lines.add(lat.mul(bandG).mul(0.18).mul(accent.oneMinus())), 0.0, 1.0);
+  col = mix(col, vec3(0.05, 0.2, 0.2), lines.mul(0.8));
+  const em = vec3(0.22, 0.95, 0.88).mul(lines).mul(mix(0.35, 2.0, worldUniforms.uNight));
+  return { col, rough, metal, em, height };
 }
-float gH = 0.0;
-float sdSeg(vec2 p, vec2 a, vec2 b) { vec2 pa = p - a, ba = b - a; return length(pa - ba * clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0)); }
-`;
+
+function thugSurface(partN, uni) {
+  const p = positionGeometry;
+  const part = floor(partN.add(0.5));
+  const isT = step(part, 0.5), isA = step(0.5, part).mul(step(part, 1.5)), isL = step(1.5, part);
+  const n1 = hb21(floor(p.xy.mul(300.0)).add(floor(p.z.mul(300.0)))).mul(0.08);
+  const fold = sin(p.y.mul(90.0).add(sin(p.x.mul(40.0)).mul(2.0))).mul(0.1).add(0.9);
+  const pantsZ = isL.add(isT.mul(step(0.965, p.y).oneMinus()));
+  const skinZ = isT.mul(step(1.462, p.y)).add(isA.mul(step(0.83, p.y).oneMinus()));
+  let col = uni.uJacket.mul(fold);
+  col = col.mul(isT.mul(smoothstep(0.965, 1.0, p.y).oneMinus()).mul(0.25).oneMinus()); // jacket hem
+  col = mix(col, uni.uPants.mul(sin(p.y.mul(160.0)).mul(0.08).add(0.92)), pantsZ);
+  col = mix(col, uni.uSkin, skinZ);
+  col = col.mul(n1.oneMinus());
+  // shoes
+  col = mix(col, vec3(0.03), isL.mul(step(0.12, p.y).oneMinus()));
+  return { col, rough: mix(0.9, 0.55, skinZ), metal: float(0.0), em: vec3(0.0), height: null };
+}
 
 /**
  * Body material shared by the skinned body and rigid parts (attributes missing on rigid parts read as 0).
@@ -201,152 +300,31 @@ float sdSeg(vec2 p, vec2 a, vec2 b) { vec2 pa = p - a, ba = b - a; return length
  */
 export function createBodyMaterial(type, colors = {}) {
   const hero = type === 'hero';
-  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6, metalness: 0.0 });
+  const mat = new THREE.MeshStandardNodeMaterial({ color: 0xffffff, roughness: 0.6, metalness: 0.0 });
   const uni = {
-    uJacket: { value: new THREE.Color(colors.jacket ?? 0x3a3f47) },
-    uPants: { value: new THREE.Color(colors.pants ?? 0x23262c) },
-    uSkin: { value: new THREE.Color(colors.skin ?? 0xc89a7a) },
+    uJacket: uniform(new THREE.Color(colors.jacket ?? 0x3a3f47)),
+    uPants: uniform(new THREE.Color(colors.pants ?? 0x23262c)),
+    uSkin: uniform(new THREE.Color(colors.skin ?? 0xc89a7a)),
   };
   mat.userData.uni = uni;
-  mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uNight = worldUniforms.uNight;
-    Object.assign(shader.uniforms, uni);
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>
-        attribute float aPart;
-        varying vec3 vRest;
-        varying vec3 vRestN;
-        varying float vPart;`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>
-        vRest = position; vRestN = normal; vPart = aPart;`);
-    const heroBody = /* glsl */ `
-      float gRough = 0.5, gMetal = 0.15; vec3 gEm = vec3(0.0);
-      {
-        vec3 p = vRest;
-        vec3 n = normalize(vRestN);
-        vec3 an = pow(abs(n), vec3(4.0)); an /= dot(an, vec3(1.0));
-        float hs = 1.0 / 0.022;
-        vec3 hX = hexEdge(p.zy * hs), hY = hexEdge(p.xz * hs), hZ = hexEdge(p.xy * hs);
-        float edge = hX.x * an.x + hY.x * an.y + hZ.x * an.z;
-        vec2 hid = an.x > max(an.y, an.z) ? hX.yz : (an.y > an.z ? hY.yz : hZ.yz);
-        float fw = fwidth(edge) + 1e-4;
-        float lat = 1.0 - smoothstep(0.05, 0.05 + fw * 1.5, edge);
-        float cell = hb21(hid);
-        float part = floor(vPart + 0.5);
-        float isT = step(part, 0.5), isA = step(0.5, part) * step(part, 1.5), isL = step(1.5, part);
-        float sx = p.x < 0.0 ? -1.0 : 1.0;
-        // zones
-        float gaunt = isA * (1.0 - smoothstep(0.955, 0.965, p.y));
-        float boot = isL * (1.0 - smoothstep(0.265, 0.275, p.y));
-        float knee = isL * (1.0 - smoothstep(0.03, 0.036, length(vec2(p.y - 0.5, max(p.z, 0.0) * 0.4))) ) * step(0.03, p.z);
-        float side = isT * smoothstep(0.112, 0.12, abs(p.x)) * step(1.0, p.y) * step(p.y, 1.3) * (1.0 - step(0.06, abs(p.z) - 0.02));
-        float accent = clamp(gaunt + boot + side + knee, 0.0, 1.0);
-        float belt = isT * step(0.945, p.y) * step(p.y, 0.98);
-        // base: deep navy weave, lattice ridges catch the light
-        vec3 base = mix(vec3(0.02, 0.028, 0.06), vec3(0.03, 0.038, 0.075), cell);
-        vec3 col = mix(base, vec3(0.075, 0.095, 0.16), lat);
-        gRough = mix(0.62, 0.32, lat);
-        gMetal = mix(0.05, 0.4, lat);
-        // orange armour plates with seams
-        vec3 acc = vec3(0.6, 0.15, 0.03) * (0.85 + 0.15 * cell);
-        float seam = isA * (1.0 - smoothstep(0.0, 0.004, abs(p.y - 0.89))) + isL * (1.0 - smoothstep(0.0, 0.004, abs(p.y - 0.18)));
-        acc *= 1.0 - 0.7 * seam;
-        col = mix(col, acc, accent);
-        gRough = mix(gRough, 0.3, accent);
-        gMetal = mix(gMetal, 0.45, accent);
-        col = mix(col, vec3(0.012, 0.014, 0.02), belt);
-        gMetal = mix(gMetal, 0.7, belt);
-        gRough = mix(gRough, 0.25, belt);
-        // height field: raised rubberised web + muscle definition (pecs, sternum, abs, deltoids)
-        float fr = isT * smoothstep(0.03, 0.07, p.z);
-        float pecY = 1.235 + 1.6 * p.x * p.x;
-        float pec = (1.0 - smoothstep(0.0, 0.014, abs(p.y - pecY))) * step(abs(p.x), 0.16);
-        float stern = (1.0 - smoothstep(0.0, 0.008, abs(p.x))) * step(1.2, p.y) * step(p.y, 1.4);
-        float absL = (1.0 - smoothstep(0.0, 0.006, abs(p.x))) * step(0.99, p.y) * step(p.y, 1.21);
-        float absR = 0.0;
-        for (int i = 0; i < 3; i++) absR += (1.0 - smoothstep(0.0, 0.007, abs(p.y - (1.06 + 0.05 * float(i))))) * step(abs(p.x), 0.075);
-        float delt = isA * (1.0 - smoothstep(0.0, 0.012, abs(p.y - 1.27 - 0.25 * abs(p.z))));
-        gH = lat * 0.55 - (fr * (pec + stern * 0.8 + absL * 0.7 + absR * 0.7) + delt * 0.6) * (1.0 - accent * 0.5);
-        gH -= seam * 0.8;
-        // energy lines
-        float lw = 0.0035;
-        float lines = 0.0;
-        // chest chevron + diamond emblem (front)
-        float front = isT * smoothstep(0.02, 0.05, p.z);
-        float d = min(sdSeg(p.xy, vec2(0.16, 1.39), vec2(0.0, 1.22)), sdSeg(p.xy, vec2(-0.16, 1.39), vec2(0.0, 1.22)));
-        float dia = abs(abs(p.x) / 0.045 + abs(p.y - 1.3) / 0.055 - 1.0) * 0.045;
-        float emb = 1.0 - smoothstep(0.0, 0.03, abs(p.x) / 0.045 + abs(p.y - 1.3) / 0.055 - 0.55);
-        lines += front * (1.0 - smoothstep(lw, lw + fwidth(d) * 1.5, d));
-        lines += front * (1.0 - smoothstep(lw * 0.9, lw * 0.9 + fwidth(dia) * 1.5, dia));
-        lines += front * emb * 0.6;
-        // spine line on the back
-        float back = isT * step(p.z, -0.03) * step(1.0, p.y) * step(p.y, 1.44);
-        lines += back * (1.0 - smoothstep(lw, lw + fwidth(p.x) * 1.5, abs(p.x)));
-        // outer limb lines
-        vec2 ra = p.xz - vec2(sx * 0.215, 0.0);
-        lines += isA * step(0.96, p.y) * step(0.0, ra.x * sx) * (1.0 - smoothstep(lw, lw + fwidth(ra.y) * 1.5, abs(ra.y)));
-        vec2 rl = p.xz - vec2(sx * 0.1, 0.0);
-        lines += isL * step(0.28, p.y) * step(p.y, 0.95) * step(0.0, rl.x * sx) * (1.0 - smoothstep(lw, lw + fwidth(rl.y) * 1.5, abs(rl.y)));
-        // gauntlet web-shooter rings
-        lines += isA * (1.0 - smoothstep(0.003, 0.003 + fwidth(p.y) * 1.5, abs(p.y - 0.82)));
-        // sparse glowing lattice cells in diagonal bands
-        float bandG = step(0.93, fract((p.y + p.x * 0.6) * 3.0)) * step(0.7, cell);
-        lines += lat * bandG * 0.18 * (1.0 - accent);
-        lines = clamp(lines, 0.0, 1.0);
-        col = mix(col, vec3(0.05, 0.2, 0.2), lines * 0.8);
-        gEm = vec3(0.22, 0.95, 0.88) * lines * mix(0.35, 2.0, uNight);
-        diffuseColor.rgb = col;
-      }
-    `;
-    const thugBody = /* glsl */ `
-      float gRough = 0.85, gMetal = 0.0; vec3 gEm = vec3(0.0);
-      {
-        vec3 p = vRest;
-        float part = floor(vPart + 0.5);
-        float isT = step(part, 0.5), isA = step(0.5, part) * step(part, 1.5), isL = step(1.5, part);
-        float n1 = hb21(floor(p.xy * 300.0) + floor(p.z * 300.0)) * 0.08;
-        float fold = 0.9 + 0.1 * sin(p.y * 90.0 + sin(p.x * 40.0) * 2.0);
-        float pantsZ = isL + isT * (1.0 - step(0.965, p.y));
-        float skinZ = isT * step(1.462, p.y) + isA * (1.0 - step(0.83, p.y));
-        vec3 col = uJacket * fold;
-        col *= 1.0 - 0.25 * isT * (1.0 - smoothstep(0.965, 1.0, p.y)); // jacket hem
-        col = mix(col, uPants * (0.92 + 0.08 * sin(p.y * 160.0)), pantsZ);
-        col = mix(col, uSkin, skinZ);
-        col *= 1.0 - n1;
-        // shoes
-        col = mix(col, vec3(0.03), isL * (1.0 - step(0.12, p.y)));
-        gRough = mix(0.9, 0.55, skinZ);
-        diffuseColor.rgb = col;
-      }
-    `;
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\n' + COMMON + 'uniform vec3 uJacket; uniform vec3 uPants; uniform vec3 uSkin;')
-      .replace('#include <color_fragment>', '#include <color_fragment>\n' + (hero ? heroBody : thugBody))
-      .replace(
-        '#include <normal_fragment_maps>',
-        `#include <normal_fragment_maps>
-        ${hero ? `{
-          vec3 dpx = dFdx(-vViewPosition), dpy = dFdy(-vViewPosition);
-          float hx = dFdx(gH), hy = dFdy(gH);
-          vec3 r1 = cross(dpy, normal), r2 = cross(normal, dpx);
-          float det = dot(dpx, r1);
-          vec3 grad = sign(det) * (hx * r1 + hy * r2);
-          normal = normalize(abs(det) * normal - grad * 0.0025);
-        }` : ''}`
-      )
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = gRough;')
-      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = gMetal;')
-      .replace(
-        '#include <emissivemap_fragment>',
-        `#include <emissivemap_fragment>
-        totalEmissiveRadiance += gEm;
-        {
-          // rim light keeps the silhouette readable against the city
-          float rim = pow(1.0 - clamp(abs(dot(normal, normalize(vViewPosition))), 0.0, 1.0), 3.0);
-          totalEmissiveRadiance += ${hero ? 'vec3(0.25, 0.55, 0.85)' : 'vec3(0.5, 0.55, 0.65)'} * rim * mix(0.03, ${hero ? '0.22' : '0.08'}, uNight);
-        }`
-      );
-  };
-  mat.customProgramCacheKey = () => 'body-' + (hero ? 'hero' : 'thug') + '-v2';
+  const partN = attribute('aPart', 'float');
+  const S = hero ? heroSurface(partN) : thugSurface(partN, uni);
+  mat.colorNode = S.col;
+  mat.roughnessNode = S.rough;
+  mat.metalnessNode = S.metal;
+  if (S.height) {
+    // derivative bump from the procedural height field
+    const dpx = dFdx(positionView), dpy = dFdy(positionView);
+    const hx = dFdx(S.height), hy = dFdy(S.height);
+    const nv = normalView;
+    const r1 = cross(dpy, nv), r2 = cross(nv, dpx);
+    const det = dot(dpx, r1);
+    const grad = sign(det).mul(r1.mul(hx).add(r2.mul(hy)));
+    mat.normalNode = normalize(nv.mul(abs(det)).sub(grad.mul(0.0025)));
+  }
+  // rim light keeps the silhouette readable against the city
+  const rim = pow(clamp(abs(dot(normalView, normalize(positionView.negate()))), 0.0, 1.0).oneMinus(), 3.0);
+  const rimC = hero ? vec3(0.25, 0.55, 0.85) : vec3(0.5, 0.55, 0.65);
+  mat.emissiveNode = materialEmissive.add(S.em).add(rimC.mul(rim).mul(mix(0.03, hero ? 0.22 : 0.08, worldUniforms.uNight)));
   return mat;
 }

@@ -51,3 +51,20 @@ Open the URL Vite prints (usually http://localhost:5173). A gamepad is recommend
 - **Audio:** everything is synthesized at runtime with WebAudio, including adaptive music.
 
 All characters, the city and the art are original.
+
+## Graphics
+
+The game renders with three.js's WebGPU renderer and falls back to WebGL 2 automatically when the browser has no WebGPU (add `?webgl` to the URL to force the fallback). Every material is a node (TSL) material, and the frame runs through a deferred-style pipeline:
+
+- **Screen-space global illumination** (bounce light and ambient occlusion), **screen-space reflections** and **temporal anti-aliasing**, followed by bloom, lens effects, ACES tone mapping and a colour grade.
+- **Interior mapping:** every window opens onto a ray-traced room with walls, floor, ceiling, furniture, lights and the occasional occupant.
+- **Photographed materials:** scanned facades and ground surfaces, CC0 photogrammetry street furniture, and a real city panorama in the reflections.
+
+Graphics presets (pause menu): **Ultra** and **High** use GI, reflections and TAA; **Medium** uses GTAO and TAA; **Low** turns the screen-space effects off.
+
+## Credits
+
+Third-party assets are all CC0 (public domain):
+
+- Facade and ground textures: [ambientCG](https://ambientcg.com) (see `public/tex/CREDITS.txt`).
+- Street furniture models and the reflection panorama: [Poly Haven](https://polyhaven.com) (see `public/models/CREDITS.txt` and `public/hdri/CREDITS.txt`).

@@ -1,6 +1,12 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import {
+  Fn, vec2, vec3, vec4, float, fract, sin, floor, mix, pow, exp, max, dot, normalize, cross, smoothstep, clamp, length, atan, step, If,
+  uniform, positionLocal, positionWorld, cameraPosition, texture, uv, equirectUV,
+} from 'three/tsl';
 import { worldUniforms } from './materials.js';
-import { clamp, lerp, smoothstep } from '../core/utils.js';
+import { hash21, hash31, noise2, shadedMaterial } from '../render/tsl.js';
+import { atmosphere } from '../render/atmosphere.js';
+import { clamp as clampN, lerp, smoothstep as smoothN } from '../core/utils.js';
 
 // Art-directed time-of-day palette.
 // [hour, zenith, horizon, sunColor, sunI, hemiSky, hemiGround, hemiI, exposure, cloudLit, cloudShade, fogMul, interior]
@@ -22,6 +28,21 @@ const KEYS = [
 ];
 
 const _ca = new THREE.Color(), _cb = new THREE.Color();
+
+/** Photographed city panorama for the reflection environment (loaded once, sky in alpha = 0). */
+const cityEnv = { tex: texture(new THREE.Texture()), ready: uniform(0) };
+function loadCityEnv(onReady) {
+  const base = (import.meta.env?.BASE_URL || './') + 'hdri/';
+  new THREE.TextureLoader().load(base + 'city_env.webp', (t) => {
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.wrapS = THREE.RepeatWrapping;
+    t.generateMipmaps = true;
+    t.minFilter = THREE.LinearMipmapLinearFilter;
+    cityEnv.tex.value = t;
+    cityEnv.ready.value = 1;
+    onReady();
+  }, undefined, () => console.warn('city environment panorama unavailable'));
+}
 function sampleKeys(h, out) {
   let a = KEYS[0], b = KEYS[1];
   for (let i = 0; i < KEYS.length - 1; i++) {
@@ -31,7 +52,7 @@ function sampleKeys(h, out) {
       break;
     }
   }
-  const t = smoothstep(0, 1, (h - a[0]) / Math.max(0.0001, b[0] - a[0]));
+  const t = smoothN(0, 1, (h - a[0]) / Math.max(0.0001, b[0] - a[0]));
   const c = (i, o) => o.copy(_ca.set(a[i])).lerp(_cb.set(b[i]), t);
   const n = (i) => lerp(a[i], b[i], t);
   c(1, out.zenith);
@@ -49,113 +70,108 @@ function sampleKeys(h, out) {
   return out;
 }
 
-const NOISE_GLSL = /* glsl */ `
-float sh1(float n) { return fract(sin(n) * 43758.5453123); }
-float sh2(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
-float sh3(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
-float snoise(vec2 p) {
-  vec2 i = floor(p), f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(sh2(i), sh2(i + vec2(1, 0)), f.x), mix(sh2(i + vec2(0, 1)), sh2(i + vec2(1, 1)), f.x), f.y);
-}
-float sfbm(vec2 p) {
-  float s = 0.0, a = 0.5;
-  mat2 m = mat2(1.6, 1.2, -1.2, 1.6);
-  for (int i = 0; i < 5; i++) { s += a * snoise(p); p = m * p; a *= 0.5; }
+// ------------------------------------------------------------------ sky (TSL)
+const sh1 = Fn(([n]) => fract(sin(n).mul(43758.5453123))).setLayout({ name: 'skyHash1', type: 'float', inputs: [{ name: 'n', type: 'float' }] });
+
+/** fbm over 5 octaves with a rotating lattice (clouds). */
+const sfbm = Fn(([p_in]) => {
+  const p = vec2(p_in).toVar();
+  const s = float(0.0).toVar();
+  const a = float(0.5).toVar();
+  for (let i = 0; i < 5; i++) {
+    s.addAssign(a.mul(noise2(p)));
+    p.assign(vec2(p.x.mul(1.6).sub(p.y.mul(1.2)), p.x.mul(1.2).add(p.y.mul(1.6))));
+    a.mulAssign(0.5);
+  }
   return s;
-}
-`;
+}).setLayout({ name: 'skyFbm', type: 'float', inputs: [{ name: 'p', type: 'vec2' }] });
 
-const SKY_VERT = /* glsl */ `
-varying vec3 vDir;
-void main() {
-  vDir = (modelMatrix * vec4(position, 0.0)).xyz;
-  vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-  gl_Position = p.xyww; // pin to the far plane
-}
-`;
-
-const SKY_FRAG = /* glsl */ `
-uniform vec3 uZenith;
-uniform vec3 uHorizon;
-uniform vec3 uSunCol;
-uniform vec3 uSunDir;
-uniform vec3 uMoonDir;
-uniform vec3 uCloudLit;
-uniform vec3 uCloudShade;
-uniform float uNight;
-uniform float uTime;
-uniform float uCover;
-varying vec3 vDir;
-${NOISE_GLSL}
-void main() {
-  vec3 rd = normalize(vDir);
-  float y = rd.y;
-  float hy = max(y, 0.0);
-  vec3 col = mix(uHorizon, uZenith, pow(hy, 0.48));
-  col = mix(col, uHorizon * 1.04, exp(-hy * 16.0) * 0.45);
-  float sd = dot(rd, uSunDir);
-  float sdp = max(sd, 0.0);
-  float sunUp = smoothstep(-0.14, 0.04, uSunDir.y);
-  col += uSunCol * (pow(sdp, 4.0) * 0.16 + pow(sdp, 32.0) * 0.45 + pow(sdp, 400.0) * 1.5) * sunUp * (1.0 - hy * 0.5);
-#ifndef SKYLINE
-  col += uSunCol * smoothstep(0.99955, 0.99972, sd) * 30.0 * sunUp;
-  // moon
-  float md = dot(rd, uMoonDir);
-  float mdisc = smoothstep(0.99935, 0.99948, md);
-  vec2 mp = vec2(dot(rd, normalize(cross(uMoonDir, vec3(0.0, 1.0, 0.0)))), rd.y - uMoonDir.y) * 900.0;
-  float crater = 0.78 + 0.22 * snoise(mp * 0.6) * snoise(mp * 1.7 + 3.0);
-  col = mix(col, vec3(1.0, 0.97, 0.9) * 2.2 * crater, mdisc * uNight);
-  col += vec3(0.55, 0.65, 1.0) * (pow(max(md, 0.0), 300.0) * 0.25 + pow(max(md, 0.0), 30.0) * 0.04) * uNight;
-  // stars
-  if (uNight > 0.01 && y > 0.0) {
-    vec3 sp = rd * 300.0;
-    vec3 cell = floor(sp);
-    float h = sh3(cell);
-    if (h > 0.9955) {
-      vec3 c = cell + 0.5 + (vec3(sh3(cell + 1.7), sh3(cell + 4.1), sh3(cell + 8.3)) - 0.5) * 0.6;
-      float st = smoothstep(0.16, 0.0, length(sp - c));
-      float tw = 0.6 + 0.4 * sin(uTime * (2.0 + h * 3.0) + h * 900.0);
-      vec3 sc = mix(vec3(0.75, 0.85, 1.0), vec3(1.0, 0.85, 0.7), sh3(cell + 2.2));
-      col += sc * st * tw * uNight * 2.5 * smoothstep(0.02, 0.25, y);
+/**
+ * Sky colour for a world direction. `skyline` adds a distant city silhouette (used for the
+ * reflection / ambient environment), otherwise sun disc, moon and stars are drawn.
+ */
+function skyColor(U, rdIn, skyline) {
+  return Fn(() => {
+    const rd = normalize(rdIn);
+    const y = rd.y;
+    const hy = max(y, 0.0);
+    const col = mix(U.uHorizon, U.uZenith, pow(hy, 0.48)).toVar();
+    col.assign(mix(col, U.uHorizon.mul(1.04), exp(hy.mul(-16.0)).mul(0.45)));
+    const sd = dot(rd, U.uSunDir);
+    const sdp = max(sd, 0.0);
+    const sunUp = smoothstep(-0.14, 0.04, U.uSunDir.y);
+    col.addAssign(U.uSunCol.mul(pow(sdp, 4.0).mul(0.16).add(pow(sdp, 32.0).mul(0.45)).add(pow(sdp, 400.0).mul(1.5))).mul(sunUp).mul(hy.mul(0.5).oneMinus()));
+    if (!skyline) {
+      col.addAssign(U.uSunCol.mul(smoothstep(0.99955, 0.99972, sd)).mul(30.0).mul(sunUp));
+      // moon
+      const md = dot(rd, U.uMoonDir);
+      const mdisc = smoothstep(0.99935, 0.99948, md);
+      const mp = vec2(dot(rd, normalize(cross(U.uMoonDir, vec3(0.0, 1.0, 0.0)))), rd.y.sub(U.uMoonDir.y)).mul(900.0);
+      const crater = noise2(mp.mul(0.6)).mul(noise2(mp.mul(1.7).add(3.0))).mul(0.22).add(0.78);
+      col.assign(mix(col, vec3(1.0, 0.97, 0.9).mul(2.2).mul(crater), mdisc.mul(U.uNight)));
+      col.addAssign(vec3(0.55, 0.65, 1.0).mul(pow(max(md, 0.0), 300.0).mul(0.25).add(pow(max(md, 0.0), 30.0).mul(0.04))).mul(U.uNight));
+      // stars
+      If(U.uNight.greaterThan(0.01).and(y.greaterThan(0.0)), () => {
+        const sp = rd.mul(300.0);
+        const cell = floor(sp);
+        const h = hash31(cell);
+        If(h.greaterThan(0.9955), () => {
+          const c = cell.add(0.5).add(vec3(hash31(cell.add(1.7)), hash31(cell.add(4.1)), hash31(cell.add(8.3))).sub(0.5).mul(0.6));
+          const st = smoothstep(0.16, 0.0, length(sp.sub(c)));
+          const tw = sin(U.uTime.mul(h.mul(3.0).add(2.0)).add(h.mul(900.0))).mul(0.4).add(0.6);
+          const sc = mix(vec3(0.75, 0.85, 1.0), vec3(1.0, 0.85, 0.7), hash31(cell.add(2.2)));
+          col.addAssign(sc.mul(st).mul(tw).mul(U.uNight).mul(2.5).mul(smoothstep(0.02, 0.25, y)));
+        });
+      });
     }
-  }
-#endif
-  // clouds: a projected fbm layer lit from the sun direction
-  if (y > 0.0) {
-    vec2 cp = rd.xz / (y + 0.09) * 0.85;
-    vec2 wind = vec2(uTime * 0.0045, uTime * 0.0017);
-    float n = sfbm(cp * 1.15 + wind);
-    float dens = smoothstep(1.0 - uCover, 1.0 - uCover + 0.32, n);
-    float n2 = sfbm(cp * vec2(0.5, 2.6) * 1.4 + wind * 2.2 + 13.0);
-    float wisp = smoothstep(0.58, 0.92, n2) * 0.32;
-    vec2 sOff = normalize(uSunDir.xz + 1e-4) * 0.14;
-    float n3 = sfbm(cp * 1.15 + wind + sOff);
-    float lit = clamp(0.55 + (n - n3) * 3.2, 0.0, 1.0);
-    vec3 cc = mix(uCloudShade, uCloudLit, lit);
-    cc += uSunCol * pow(sdp, 7.0) * (1.0 - dens * 0.7) * 0.7 * sunUp;
-    float a = max(dens, wisp) * smoothstep(0.0, 0.14, y);
-    col = mix(col, cc, a * 0.9);
-  }
-#ifdef SKYLINE
-  // distant city silhouette for reflections and ambient
-  float az = atan(rd.z, rd.x);
-  float cid = floor(az * 46.0);
-  float bh = 0.012 + 0.1 * pow(sh1(cid * 1.31 + 0.7), 2.4) + 0.02 * sh1(cid + 7.1);
-  if (y < bh) {
-    vec3 bcol = mix(uHorizon * 0.42, uZenith * 0.5, 0.25);
-    vec2 wg = vec2(az * 46.0 * 7.0, y * 340.0);
-    float wl = step(0.72, sh2(floor(wg))) * step(0.25, fract(wg.x)) * step(0.3, fract(wg.y));
-    bcol += mix(vec3(1.0, 0.72, 0.42), vec3(0.8, 0.9, 1.0), sh2(floor(wg) + 3.0)) * wl * (0.03 + uNight * 0.22);
-    col = mix(col, bcol, smoothstep(bh, bh - 0.004, y));
-  }
-  if (y < -0.03) col = mix(col, uHorizon * 0.18 + vec3(0.01), smoothstep(-0.03, -0.12, y));
-#else
-  col = mix(col, uHorizon * 0.85, smoothstep(0.0, -0.06, y));
-#endif
-  gl_FragColor = vec4(col, 1.0);
+    // clouds: a projected fbm layer lit from the sun direction
+    If(y.greaterThan(0.0), () => {
+      const cp = rd.xz.div(y.add(0.09)).mul(0.85);
+      const wind = vec2(U.uTime.mul(0.0045), U.uTime.mul(0.0017));
+      const n = sfbm(cp.mul(1.15).add(wind));
+      const dens = smoothstep(U.uCover.oneMinus(), U.uCover.oneMinus().add(0.32), n);
+      const n2 = sfbm(cp.mul(vec2(0.5, 2.6)).mul(1.4).add(wind.mul(2.2)).add(13.0));
+      const wisp = smoothstep(0.58, 0.92, n2).mul(0.32);
+      const sOff = normalize(U.uSunDir.xz.add(1e-4)).mul(0.14);
+      const n3 = sfbm(cp.mul(1.15).add(wind).add(sOff));
+      const lit = clamp(n.sub(n3).mul(3.2).add(0.55), 0.0, 1.0);
+      const cc = mix(U.uCloudShade, U.uCloudLit, lit).add(U.uSunCol.mul(pow(sdp, 7.0)).mul(dens.mul(0.7).oneMinus()).mul(0.7).mul(sunUp));
+      const a = max(dens, wisp).mul(smoothstep(0.0, 0.14, y));
+      col.assign(mix(col, cc, a.mul(0.9)));
+    });
+    if (skyline) {
+      // distant city silhouette for reflections and ambient
+      const az = atan(rd.z, rd.x);
+      const cid = floor(az.mul(46.0));
+      const bh = pow(sh1(cid.mul(1.31).add(0.7)), 2.4).mul(0.1).add(0.012).add(sh1(cid.add(7.1)).mul(0.02));
+      If(y.lessThan(bh), () => {
+        const bcol = mix(U.uHorizon.mul(0.42), U.uZenith.mul(0.5), 0.25).toVar();
+        const wg = vec2(az.mul(46.0 * 7.0), y.mul(340.0));
+        const wl = step(0.72, hash21(floor(wg))).mul(step(0.25, fract(wg.x))).mul(step(0.3, fract(wg.y)));
+        bcol.addAssign(mix(vec3(1.0, 0.72, 0.42), vec3(0.8, 0.9, 1.0), hash21(floor(wg).add(3.0))).mul(wl).mul(U.uNight.mul(0.22).add(0.03)));
+        col.assign(mix(col, bcol, smoothstep(bh, bh.sub(0.004), y)));
+      });
+      If(y.lessThan(-0.03), () => {
+        col.assign(mix(col, U.uHorizon.mul(0.18).add(0.01), smoothstep(-0.03, -0.12, y)));
+      });
+      // photographed city (Poly Haven HDRI, sky masked out): real towers in every reflection
+      If(cityEnv.ready.greaterThan(0.5), () => {
+        const t = cityEnv.tex.sample(equirectUV(rd));
+        const hl = dot(U.uHorizon, vec3(0.2126, 0.7152, 0.0722));
+        const tint = mix(vec3(hl), U.uHorizon, 0.35).mul(1.5).add(U.uSunCol.mul(0.08));
+        const photo = t.rgb.mul(tint).toVar();
+        // night: offices light up in the reflected towers
+        const wg = vec2(atan(rd.z, rd.x).mul(260.0), rd.y.mul(420.0));
+        const lit = step(0.8, hash21(floor(wg))).mul(step(0.3, fract(wg.x))).mul(step(0.35, fract(wg.y))).mul(step(-0.01, y));
+        photo.addAssign(mix(vec3(1.0, 0.72, 0.42), vec3(0.8, 0.9, 1.0), hash21(floor(wg).add(5.0))).mul(lit).mul(U.uNight).mul(0.35));
+        col.assign(mix(col, photo, t.a));
+      });
+    } else {
+      col.assign(mix(col, U.uHorizon.mul(0.85), smoothstep(0.0, -0.06, y)));
+    }
+    return col;
+  })();
 }
-`;
 
 export class Environment {
   constructor(scene, renderer) {
@@ -170,18 +186,19 @@ export class Environment {
     };
 
     this.skyUniforms = {
-      uZenith: { value: new THREE.Color() },
-      uHorizon: { value: new THREE.Color() },
-      uSunCol: { value: new THREE.Color() },
-      uSunDir: { value: new THREE.Vector3(0, 1, 0) },
-      uMoonDir: { value: new THREE.Vector3(0, 1, 0) },
-      uCloudLit: { value: new THREE.Color() },
-      uCloudShade: { value: new THREE.Color() },
-      uNight: { value: 0 },
+      uZenith: uniform(new THREE.Color()),
+      uHorizon: uniform(new THREE.Color()),
+      uSunCol: uniform(new THREE.Color()),
+      uSunDir: uniform(new THREE.Vector3(0, 1, 0)),
+      uMoonDir: uniform(new THREE.Vector3(0, 1, 0)),
+      uCloudLit: uniform(new THREE.Color()),
+      uCloudShade: uniform(new THREE.Color()),
+      uNight: uniform(0),
       uTime: worldUniforms.uTime,
-      uCover: { value: 0.42 },
+      uCover: uniform(0.42),
     };
-    const skyMat = new THREE.ShaderMaterial({ vertexShader: SKY_VERT, fragmentShader: SKY_FRAG, uniforms: this.skyUniforms, side: THREE.BackSide, depthWrite: false, fog: false });
+    const skyMat = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: false, fog: false });
+    skyMat.colorNode = skyColor(this.skyUniforms, positionLocal, false);
     this.sky = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 24), skyMat);
     this.sky.scale.setScalar(8000);
     this.sky.renderOrder = -10;
@@ -201,7 +218,7 @@ export class Environment {
     this.hemi = new THREE.HemisphereLight(0xb5d0f0, 0x5e5a55, 1);
     scene.add(this.hemi);
 
-    scene.fog = new THREE.FogExp2(0xb9cfe3, 0.0005);
+    // scene.fog (FogExp2) is created by installAtmosphere(); the day cycle animates it
     this.fogBase = 0.00042;
 
     this._buildWater();
@@ -209,11 +226,13 @@ export class Environment {
     // reflection / ambient environment: the same sky with a distant skyline, prefiltered
     this.pmrem = new THREE.PMREMGenerator(renderer);
     this.envScene = new THREE.Scene();
-    const envMat = new THREE.ShaderMaterial({ vertexShader: SKY_VERT, fragmentShader: SKY_FRAG, uniforms: this.skyUniforms, side: THREE.BackSide, depthWrite: false, fog: false, defines: { SKYLINE: 1 } });
+    const envMat = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: false, fog: false });
+    envMat.colorNode = skyColor(this.skyUniforms, positionLocal, true);
     const envSky = new THREE.Mesh(new THREE.SphereGeometry(100, 64, 32), envMat);
     envSky.frustumCulled = false;
     this.envScene.add(envSky);
     this._lastEnvHour = -10;
+    loadCityEnv(() => { this._lastEnvHour = -10; });
     this.night = 0;
     this.sunDir = new THREE.Vector3();
     this.moonDir = new THREE.Vector3();
@@ -262,55 +281,27 @@ export class Environment {
     tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
     tex.anisotropy = 8;
     this.waterNormal = tex;
-    const mat = new THREE.MeshStandardMaterial({
-      color: 0x0f2a36,
-      roughness: 0.04,
-      metalness: 0.0,
-      normalMap: tex,
-      envMapIntensity: 1.0,
+    this.waterColor = uniform(new THREE.Color(0x0f2a36));
+    const U = worldUniforms;
+    const mat = shadedMaterial({ roughness: 0.04, metalness: 0.0, envMapIntensity: 1.0 }, (S) => {
+      const W = positionWorld;
+      // shoreline foam against the island seawall
+      const edge = max(W.x.abs(), W.z.abs()).sub(1166.0);
+      const fn = noise2(W.xz.mul(0.35).add(U.uTime.mul(0.3))).mul(0.6).add(noise2(W.xz.mul(1.3).sub(U.uTime.mul(0.5))).mul(0.4));
+      const foam = smoothstep(7.0, 0.0, edge).mul(step(0.0, edge)).mul(smoothstep(0.35, 0.75, fn.add(smoothstep(3.0, 0.0, edge).mul(0.4))));
+      const col = this.waterColor.mul(noise2(W.xz.mul(0.01)).mul(0.3).add(0.85));
+      // three scrolling octaves of the wave normal map, flattened with distance
+      const t = U.uTime;
+      const n1 = texture(tex, W.xz.mul(0.031).add(vec2(t.mul(0.011), t.mul(0.006)))).xyz.mul(2.0).sub(1.0);
+      const n2 = texture(tex, W.xz.mul(0.0123).add(vec2(t.mul(-0.006), t.mul(0.0085)))).xyz.mul(2.0).sub(1.0);
+      const n3 = texture(tex, W.xz.mul(0.0041).add(vec2(t.mul(0.002), t.mul(-0.0027)))).xyz.mul(2.0).sub(1.0);
+      const dist = length(W.xz.sub(cameraPosition.xz));
+      const fade = mix(1.0, 0.35, smoothstep(80.0, 1500.0, dist));
+      const nxy = n1.xy.mul(0.55).add(n2.xy.mul(0.8)).add(n3.xy.mul(0.9)).mul(fade).mul(0.45);
+      S.nrm.assign(normalize(vec3(nxy.x, 1.0, nxy.y)));
+      S.rough.assign(mix(0.04, 0.9, foam));
+      return mix(col, vec3(0.8, 0.85, 0.88).mul(U.uNight.mul(0.85).oneMinus()), foam.mul(0.8));
     });
-    mat.onBeforeCompile = (shader) => {
-      shader.uniforms.uTime = worldUniforms.uTime;
-      shader.uniforms.uNight = worldUniforms.uNight;
-      shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nvarying vec3 vWW;')
-        .replace('#include <project_vertex>', '#include <project_vertex>\nvWW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
-      shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', `#include <common>
-          uniform float uTime;
-          uniform float uNight;
-          varying vec3 vWW;
-          float wFoam = 0.0;
-          float wh(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
-          float wn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
-            return mix(mix(wh(i), wh(i + vec2(1, 0)), f.x), mix(wh(i + vec2(0, 1)), wh(i + vec2(1, 1)), f.x), f.y); }`)
-        .replace('#include <color_fragment>', `#include <color_fragment>
-          {
-            // shoreline foam against the island seawall
-            float edge = max(abs(vWW.x), abs(vWW.z)) - 1166.0;
-            float fn = wn(vWW.xz * 0.35 + uTime * 0.3) * 0.6 + wn(vWW.xz * 1.3 - uTime * 0.5) * 0.4;
-            wFoam = smoothstep(7.0, 0.0, edge) * step(0.0, edge) * smoothstep(0.35, 0.75, fn + smoothstep(3.0, 0.0, edge) * 0.4);
-            float dist = length(vWW.xz - cameraPosition.xz);
-            diffuseColor.rgb *= 0.85 + 0.3 * wn(vWW.xz * 0.01);
-            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.8, 0.85, 0.88) * (1.0 - uNight * 0.85), wFoam * 0.8);
-          }`)
-        .replace(
-          '#include <normal_fragment_maps>',
-          `{
-            vec2 wuv = vWW.xz;
-            vec3 n1 = texture2D(normalMap, wuv * 0.031 + vec2(uTime * 0.011, uTime * 0.006)).xyz * 2.0 - 1.0;
-            vec3 n2 = texture2D(normalMap, wuv * 0.0123 + vec2(-uTime * 0.006, uTime * 0.0085)).xyz * 2.0 - 1.0;
-            vec3 n3 = texture2D(normalMap, wuv * 0.0041 + vec2(uTime * 0.002, -uTime * 0.0027)).xyz * 2.0 - 1.0;
-            float dist = length(vWW.xz - cameraPosition.xz);
-            float fade = mix(1.0, 0.35, smoothstep(80.0, 1500.0, dist));
-            vec2 nxy = (n1.xy * 0.55 + n2.xy * 0.8 + n3.xy * 0.9) * fade * 0.45;
-            vec3 wN = normalize(vec3(nxy.x, 1.0, nxy.y));
-            normal = normalize((viewMatrix * vec4(wN, 0.0)).xyz);
-          }`
-        )
-        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.9, wFoam);');
-    };
-    mat.customProgramCacheKey = () => 'water-v2';
     const water = new THREE.Mesh(new THREE.PlaneGeometry(30000, 30000), mat);
     water.rotation.x = -Math.PI / 2;
     water.position.y = -1.2;
@@ -329,12 +320,12 @@ export class Environment {
     const h = this.hours;
     // sun path: rises ~6, sets ~19.5
     const dayT = (h - 6.2) / (19.6 - 6.2);
-    const elev = Math.sin(clamp(dayT, -0.3, 1.3) * Math.PI) * 50 * (Math.PI / 180);
+    const elev = Math.sin(clampN(dayT, -0.3, 1.3) * Math.PI) * 50 * (Math.PI / 180);
     const azim = lerp(-1.9, 1.6, dayT);
     this.sunDir.set(Math.cos(elev) * Math.sin(azim), Math.sin(elev), Math.cos(elev) * Math.cos(azim) * 0.6 - 0.4).normalize();
-    const night = 1 - smoothstep(-0.12, 0.12, this.sunDir.y);
+    const night = 1 - smoothN(-0.12, 0.12, this.sunDir.y);
     this.night = night;
-    worldUniforms.uNight.value = smoothstep(0.1, 0.9, 1 - smoothstep(-0.05, 0.22, this.sunDir.y));
+    worldUniforms.uNight.value = smoothN(0.1, 0.9, 1 - smoothN(-0.05, 0.22, this.sunDir.y));
 
     const k = sampleKeys(h, this.k);
     // light direction: sun by day, moon by night
@@ -363,6 +354,8 @@ export class Environment {
     this.exposure = k.exposure;
     worldUniforms.uInterior.value = k.interior;
     worldUniforms.uSunDir.value.copy(lightDir);
+    atmosphere.sunDir.value.copy(lightDir);
+    atmosphere.sunCol.value.copy(k.sun).multiplyScalar(k.sunI);
 
     const su = this.skyUniforms;
     su.uZenith.value.copy(k.zenith);
@@ -377,7 +370,7 @@ export class Environment {
 
     this.water.position.x = Math.round(focus.x / 100) * 100;
     this.water.position.z = Math.round(focus.z / 100) * 100;
-    this.water.material.color.setRGB(lerp(0.035, 0.008, night), lerp(0.1, 0.02, night), lerp(0.13, 0.04, night));
+    this.waterColor.value.setRGB(lerp(0.035, 0.008, night), lerp(0.1, 0.02, night), lerp(0.13, 0.04, night));
 
     // regenerate reflection environment occasionally
     if (Math.abs(h - this._lastEnvHour) > 0.15) {

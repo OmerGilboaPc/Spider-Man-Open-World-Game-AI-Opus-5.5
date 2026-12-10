@@ -1,0 +1,2 @@
+City reflection panorama: "Canary Wharf" HDRI by Poly Haven (https://polyhaven.com) - licensed under CC0 1.0 Universal.
+Tonemapped, downsized to 1024x512 and given a sky mask (alpha) so the game's own sky shows above the towers.

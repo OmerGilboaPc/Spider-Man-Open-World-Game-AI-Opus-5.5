@@ -1,7 +1,8 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { GRID, HALF, PITCH, roadCenter, mergeGeos } from './city.js';
 import { mulberry32, pick, clamp } from '../core/utils.js';
 import { createNightGlowMaterial } from './materials.js';
+import { positionGeometry, step, smoothstep, abs, mix, clamp as tclamp, vec3, float, materialColor, materialRoughness, materialClearcoat } from 'three/tsl';
 
 // Roads through the park interior carry no traffic.
 const BLOCKED_NS = new Set([9, 10, 11]);
@@ -17,23 +18,18 @@ export class Traffic {
     this.lightT = 0;
 
     const G = carGeometries();
-    const paint = new THREE.MeshPhysicalMaterial({ roughness: 0.38, metalness: 0.35, clearcoat: 1, clearcoatRoughness: 0.08 });
-    paint.onBeforeCompile = (sh) => {
-      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vCarP;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvCarP = position;');
-      sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying vec3 vCarP;')
-        .replace('#include <color_fragment>', `#include <color_fragment>
-          // black plastic bumpers / rockers, grille, door shut lines
-          float trim = 1.0 - step(0.47, vCarP.y);
-          float grille = step(2.05, vCarP.z) * step(0.5, vCarP.y) * step(vCarP.y, 0.68) * step(abs(vCarP.x), 0.5);
-          float shut = (1.0 - smoothstep(0.0, 0.012, abs(vCarP.z - 0.15))) + (1.0 - smoothstep(0.0, 0.012, abs(vCarP.z + 0.95)));
-          shut *= step(0.5, vCarP.y) * step(vCarP.y, 0.97) * step(0.8, abs(vCarP.x));
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.025), clamp(trim + grille, 0.0, 1.0));
-          diffuseColor.rgb *= 1.0 - 0.6 * shut;`)
-        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.7, 1.0 - step(0.47, vCarP.y));')
-        .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.clearcoat *= step(0.47, vCarP.y);');
-    };
-    paint.customProgramCacheKey = () => 'car-paint-v1';
+    const paint = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.38, metalness: 0.35, clearcoat: 1, clearcoatRoughness: 0.08 });
+    {
+      // black plastic bumpers / rockers, grille, door shut lines
+      const P = positionGeometry;
+      const trim = step(0.47, P.y).oneMinus();
+      const grille = step(2.05, P.z).mul(step(0.5, P.y)).mul(step(P.y, 0.68)).mul(step(abs(P.x), 0.5));
+      const shut = smoothstep(0.0, 0.012, abs(P.z.sub(0.15))).oneMinus().add(smoothstep(0.0, 0.012, abs(P.z.add(0.95))).oneMinus())
+        .mul(step(0.5, P.y)).mul(step(P.y, 0.97)).mul(step(0.8, abs(P.x)));
+      paint.colorNode = mix(materialColor, vec3(0.025), tclamp(trim.add(grille), 0.0, 1.0)).mul(shut.mul(0.6).oneMinus());
+      paint.roughnessNode = mix(materialRoughness, float(0.7), trim);
+      paint.clearcoatNode = materialClearcoat.mul(trim.oneMinus());
+    }
     this.bodyMesh = new THREE.InstancedMesh(G.body, paint, count);
     this.cabinMesh = new THREE.InstancedMesh(G.glass, new THREE.MeshStandardMaterial({ color: 0x0b0e12, roughness: 0.04, metalness: 0.9 }), count);
     this.wheelMesh = new THREE.InstancedMesh(G.wheels, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.5 }), count);

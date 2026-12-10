@@ -1,7 +1,11 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { worldUniforms } from './materials.js';
 import { GRID, BLOCK, STREET, PITCH, HALF, SIDEWALK_H, blockRect, roadCenter, isPark, districtOf } from './city.js';
 import { mulberry32 } from '../core/utils.js';
+import { instanceProp } from './props.js';
+import {
+  attribute, positionGeometry, uv, texture, vec2, vec3, float, fract, floor, step, abs, clamp, mix, dot, sin, select, smoothstep, materialColor, materialEmissive,
+} from 'three/tsl';
 
 /**
  * Secondary city dressing built from specs collected during generation:
@@ -30,6 +34,22 @@ function instanced(geo, mat, list, fill, { cast = true, receive = true } = {}) {
   mesh.castShadow = cast;
   mesh.receiveShadow = receive;
   mesh.computeBoundingSphere();
+  return mesh;
+}
+
+/** Per-instance x scale as an attribute (node materials see the instance matrix only after their own code). */
+function bakeScaleX(mesh) {
+  if (!mesh) return mesh;
+  const n = mesh.count, sx = new Float32Array(n), a = mesh.instanceMatrix.array;
+  for (let i = 0; i < n; i++) sx[i] = Math.hypot(a[i * 16], a[i * 16 + 1], a[i * 16 + 2]);
+  mesh.geometry.setAttribute('aSX', new THREE.InstancedBufferAttribute(sx, 1));
+  return mesh;
+}
+
+/** Move instance colours into an attribute the material can read and override. */
+function bakeColor(mesh) {
+  mesh.geometry.setAttribute('aColor', new THREE.InstancedBufferAttribute(mesh.instanceColor.array.slice(), 3));
+  mesh.instanceColor = null;
   return mesh;
 }
 
@@ -174,16 +194,12 @@ export function buildCityDetails(city) {
   add(instanced(skyGeo, glass, P.skylight, (s) => compose(s.x, s.y, s.z, 0, s.w * 0.72, 0.7, s.d * 0.72)));
 
   // solar panels: tilted dark-blue slabs with a cell grid
-  const solarMat = new THREE.MeshStandardMaterial({ color: 0x14244a, roughness: 0.18, metalness: 0.5 });
-  solarMat.onBeforeCompile = (sh) => {
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vSP;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvSP = position;');
-    sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vSP;')
-      .replace('#include <color_fragment>', `#include <color_fragment>
-        vec2 cg = fract(vec2(vSP.x * 10.0, vSP.z * 6.0));
-        float line = 1.0 - step(0.06, cg.x) * step(0.06, cg.y);
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.75), line * 0.6);`);
-  };
+  const solarMat = new THREE.MeshStandardNodeMaterial({ color: 0x14244a, roughness: 0.18, metalness: 0.5 });
+  {
+    const cg = fract(vec2(positionGeometry.x.mul(10.0), positionGeometry.z.mul(6.0)));
+    const line = step(0.06, cg.x).mul(step(0.06, cg.y)).oneMinus();
+    solarMat.colorNode = mix(materialColor, vec3(0.75), line.mul(0.6));
+  }
   const solarGeo = new THREE.BoxGeometry(1, 0.06, 1.7);
   add(instanced(solarGeo, solarMat, P.solar, (s) => {
     _e.set(-0.38, 0, 0, 'XYZ');
@@ -199,58 +215,58 @@ export function buildCityDetails(city) {
     return compose((a.x0 + a.x1) / 2, a.y1 + 0.02, (a.z0 + a.z1) / 2, 0, r, 1, r);
   }, { cast: false }));
 
+  // small photographed condenser units lined up beside the big rooftop plant (low and mid-rise roofs)
+  {
+    const rng = mulberry32(777);
+    const units = [];
+    for (const a of P.ac) {
+      if (a.y0 > 90 || rng() > 0.45) continue;
+      const n = 1 + Math.floor(rng() * 3);
+      const alongX = rng() < 0.5;
+      for (let k = 0; k < n; k++) {
+        const t = k * 0.95 - (n - 1) * 0.47;
+        units.push(alongX
+          ? { x: (a.x0 + a.x1) / 2 + t, y: a.y0 + 0.32, z: a.z0 - 0.55, rot: Math.PI }
+          : { x: a.x0 - 0.55, y: a.y0 + 0.32, z: (a.z0 + a.z1) / 2 + t, rot: -Math.PI / 2 });
+      }
+    }
+    add(instanceProp('exterior_aircon_unit', units, (u) => compose(u.x, u.y, u.z, u.rot, 1, 1, 1)));
+  }
+
   // fire escapes
   const slabGeo = new THREE.BoxGeometry(1, 0.07, 1);
   add(instanced(slabGeo, darkMetal, P.feSlab, (f) => compose(f.x, f.y, f.z, f.rot, f.w, 1, f.d)));
   const railGeo = new THREE.PlaneGeometry(1, 1);
   railGeo.translate(0, 0.5, 0);
-  const railMat = new THREE.MeshStandardMaterial({ color: 0x1d2023, roughness: 0.55, metalness: 0.6, side: THREE.DoubleSide });
-  railMat.onBeforeCompile = (sh) => {
-    sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec2 vRU;')
-      .replace('#include <begin_vertex>', `#include <begin_vertex>
-        float rw = 1.0;
-        #ifdef USE_INSTANCING
-          rw = length(instanceMatrix[0].xyz);
-        #endif
-        vRU = vec2((position.x + 0.5) * rw, position.y);`);
-    sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec2 vRU;')
-      .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
-        float bar = step(fract(vRU.x / 0.13), 0.16);
-        float rails = step(0.93, vRU.y) + step(vRU.y, 0.05) + step(abs(vRU.y - 0.5), 0.025);
-        if (bar + rails < 0.5) discard;`);
-  };
-  railMat.customProgramCacheKey = () => 'fe-rail';
-  add(instanced(railGeo, railMat, P.feRail, (f) => compose(f.x, f.y, f.z, f.rot, f.w, 1.0, 1), { cast: false }));
+  const railMat = new THREE.MeshStandardNodeMaterial({ color: 0x1d2023, roughness: 0.55, metalness: 0.6, side: THREE.DoubleSide });
+  {
+    // bars every 13 cm (in metres along the rail, so the spacing survives instance scaling) + top/mid/bottom rails
+    const ru = vec2(positionGeometry.x.add(0.5).mul(attribute('aSX', 'float')), positionGeometry.y);
+    const bar = step(fract(ru.x.div(0.13)), 0.16);
+    const rails = step(0.93, ru.y).add(step(ru.y, 0.05)).add(step(abs(ru.y.sub(0.5)), 0.025));
+    railMat.opacityNode = clamp(bar.add(rails), 0.0, 1.0);
+    railMat.alphaTest = 0.5;
+  }
+  add(bakeScaleX(instanced(railGeo, railMat, P.feRail, (f) => compose(f.x, f.y, f.z, f.rot, f.w, 1.0, 1), { cast: false })));
   const stairGeo = new THREE.BoxGeometry(1, 0.06, 0.7);
   add(instanced(stairGeo, darkMetal, P.feStair, (f) => compose(f.x, f.y, f.z, f.rot, f.len, 1, 1, f.pitch)));
 
   // awnings: sloped canvas with a valance, optionally striped
   const aw = awningGeometry();
-  const awMat = new THREE.MeshStandardMaterial({ roughness: 0.85, side: THREE.DoubleSide });
-  awMat.onBeforeCompile = (sh) => {
-    sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying float vAX;')
-      .replace('#include <begin_vertex>', `#include <begin_vertex>
-        float aws = 1.0;
-        #ifdef USE_INSTANCING
-          aws = length(instanceMatrix[0].xyz);
-        #endif
-        vAX = position.x * aws;`);
-    sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying float vAX;')
-      .replace('#include <color_fragment>', `#include <color_fragment>
-        float striped = step(0.5, fract(dot(diffuseColor.rgb, vec3(7.1, 3.3, 5.7))));
-        float st = step(0.5, fract(vAX / 0.55));
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.92, 0.9, 0.85), st * striped);`);
-  };
-  awMat.customProgramCacheKey = () => 'awning';
+  const awMat = new THREE.MeshStandardNodeMaterial({ roughness: 0.85, side: THREE.DoubleSide });
+  {
+    const c = attribute('aColor', 'vec3');
+    const striped = step(0.5, fract(dot(c, vec3(7.1, 3.3, 5.7))));
+    const st = step(0.5, fract(positionGeometry.x.mul(attribute('aSX', 'float')).div(0.55)));
+    awMat.colorNode = mix(c, vec3(0.92, 0.9, 0.85), st.mul(striped));
+  }
   const AW_COLORS = ['#8c1d1d', '#1f5a3a', '#1c2f5a', '#5a1b3a', '#1a1a1a', '#b5651d', '#2a6b6b', '#6b2a12'];
   const awMesh = instanced(aw, awMat, P.awning, (a) => compose(a.x, 0, a.z, a.rot, a.w, 1, 1));
   if (awMesh) {
     const col = new THREE.Color();
     P.awning.forEach((a, i) => awMesh.setColorAt(i, col.set(AW_COLORS[Math.floor(a.c * AW_COLORS.length)])));
+    bakeScaleX(awMesh);
+    bakeColor(awMesh);
     add(awMesh);
   }
 
@@ -264,27 +280,19 @@ export function buildCityDetails(city) {
     boards.forEach((b, i) => { ad[i] = b.ad; scr[i] = b.screen ? 1 : 0; });
     panelGeo.setAttribute('aAd', new THREE.InstancedBufferAttribute(ad, 1));
     panelGeo.setAttribute('aScreen', new THREE.InstancedBufferAttribute(scr, 1));
-    const panelMat = new THREE.MeshStandardMaterial({ map: tex, emissive: 0xffffff, emissiveMap: tex, roughness: 0.5 });
-    panelMat.onBeforeCompile = (sh) => {
-      sh.uniforms.uNight = worldUniforms.uNight;
-      sh.uniforms.uTime = worldUniforms.uTime;
-      sh.vertexShader = sh.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute float aAd;\nattribute float aScreen;\nvarying float vScreen;\nvarying vec2 vAdUv;')
-        .replace('#include <uv_vertex>', `#include <uv_vertex>
-          vec2 adOff = vec2(mod(aAd, 2.0), 3.0 - floor(aAd / 2.0));
-          vMapUv = (uv + adOff) * vec2(0.5, 0.25);
-          vEmissiveMapUv = vMapUv;
-          vScreen = aScreen;
-          vAdUv = uv;`);
-      sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>\nuniform float uNight;\nuniform float uTime;\nvarying float vScreen;\nvarying vec2 vAdUv;')
-        .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-          float boardLight = vScreen > 0.5 ? mix(0.55, 1.5, uNight) : mix(0.0, 0.9, uNight) * (0.55 + 0.45 * smoothstep(0.0, 0.6, vAdUv.y));
-          float scan = vScreen > 0.5 ? 0.88 + 0.12 * sin(vAdUv.y * 260.0) : 1.0;
-          float wipe = vScreen > 0.5 ? smoothstep(0.0, 0.04, abs(fract(vAdUv.y - uTime * 0.07) - 0.5)) * 0.25 + 0.75 : 1.0;
-          totalEmissiveRadiance *= boardLight * scan * wipe;`);
-    };
-    panelMat.customProgramCacheKey = () => 'billboard';
+    const panelMat = new THREE.MeshStandardNodeMaterial({ roughness: 0.5 });
+    {
+      const aAd = attribute('aAd', 'float'), screen = attribute('aScreen', 'float').greaterThan(0.5);
+      const U = worldUniforms;
+      const adUv = uv();
+      const adOff = vec2(aAd.mod(2.0), float(3.0).sub(floor(aAd.div(2.0))));
+      const t = texture(tex, adUv.add(adOff).mul(vec2(0.5, 0.25)));
+      const boardLight = select(screen, mix(0.55, 1.5, U.uNight), mix(0.0, 0.9, U.uNight).mul(smoothstep(0.0, 0.6, adUv.y).mul(0.45).add(0.55)));
+      const scan = select(screen, sin(adUv.y.mul(260.0)).mul(0.12).add(0.88), float(1.0));
+      const wipe = select(screen, smoothstep(0.0, 0.04, abs(fract(adUv.y.sub(U.uTime.mul(0.07))).sub(0.5))).mul(0.25).add(0.75), float(1.0));
+      panelMat.colorNode = t;
+      panelMat.emissiveNode = t.rgb.mul(boardLight).mul(scan).mul(wipe);
+    }
     const panels = instanced(panelGeo, panelMat, boards, (b) => {
       const o = 0.125;
       return compose(b.x + Math.sin(b.rot) * o, b.y + b.h / 2, b.z + Math.cos(b.rot) * o, b.rot, b.w, b.h, 1);
@@ -420,7 +428,7 @@ function buildStreetProps(city, add) {
   const rng = mulberry32(4242);
   const G = propGeometries();
   const vc = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.25 });
-  const lists = { hydrant: [], bin: [], bench: [], newsbox: [], mailbox: [], shelter: [], subway: [] };
+  const lists = { hydrant: [], bin: [], bench: [], newsbox: [], mailbox: [], shelter: [], subway: [], planter: [], bag: [], utility: [] };
   const BIN_C = ['#2e4a36', '#3a3d40', '#2b3f5c'];
   const NEWS_C = ['#2160b0', '#c4302b', '#e0b020', '#2f8a4a', '#eeeeee'];
   for (let i = 0; i < GRID; i++)
@@ -443,7 +451,13 @@ function buildStreetProps(city, add) {
           list.push({ x, z, rot, ...extra });
         };
         if (rng() < 0.5) put(lists.hydrant, 30 + rng() * 4, 0.7);
-        if (rng() < 0.8) put(lists.bin, 15, 0.75, { c: pick(rng, BIN_C) });
+        if (rng() < 0.8) {
+          put(lists.bin, 15, 0.75, { c: pick(rng, BIN_C) });
+          // garbage day: a few bags piled by the can
+          if (rng() < 0.35) for (let k = 0, n = 1 + Math.floor(rng() * 4); k < n; k++) put(lists.bag, 16 + k * 0.55 + rng() * 0.2, 0.7 + rng() * 0.5, { spin: rng() * 6.28, s: 0.85 + rng() * 0.3 });
+        }
+        if (rng() < 0.3) for (let k = 0; k < 2; k++) put(lists.planter, 24 + k * 9, 1.0, { spin: Math.PI / 2 });
+        if (rng() < 0.3) put(lists.utility, 40 + rng() * 6, 0.55);
         if (rng() < 0.6) put(lists.bin, 84, 0.75, { c: pick(rng, BIN_C) });
         if (rng() < 0.4) put(lists.bench, 44, 1.6);
         if (rng() < 0.45) {
@@ -466,9 +480,17 @@ function buildStreetProps(city, add) {
     }
     return mesh;
   };
-  add(mk(G.hydrant, lists.hydrant));
-  add(mk(G.bin, lists.bin, vc, true));
-  add(mk(G.bench, lists.bench));
+  // photographed street furniture where it loaded, simple stand-ins otherwise
+  const scan = (name, list, procedural) => {
+    const g = instanceProp(name, list, (p) => compose(p.x, Y0, p.z, p.rot + (p.spin || 0), p.s || 1, p.s || 1, p.s || 1));
+    add(g || procedural());
+  };
+  scan('fire_hydrant', lists.hydrant, () => mk(G.hydrant, lists.hydrant));
+  scan('metal_trash_can', lists.bin, () => mk(G.bin, lists.bin, vc, true));
+  scan('painted_wooden_bench', lists.bench, () => mk(G.bench, lists.bench));
+  scan('planter_box_01', lists.planter, () => null);
+  scan('trashbag', lists.bag, () => null);
+  scan('utility_box_01', lists.utility, () => null);
   add(mk(G.newsbox, lists.newsbox, vc, true));
   add(mk(G.mailbox, lists.mailbox));
   add(mk(G.shelter, lists.shelter));
@@ -490,11 +512,8 @@ function buildStreetProps(city, add) {
       globes.push({ x: s.x + lx, z: s.z + lz });
     }
   }
-  const globeMat = new THREE.MeshStandardMaterial({ color: 0x0a2a14, emissive: 0x3cff7a, emissiveIntensity: 1, roughness: 0.3 });
-  globeMat.onBeforeCompile = (sh) => {
-    sh.uniforms.uNight = worldUniforms.uNight;
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform float uNight;').replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= mix(0.4, 3.0, uNight);');
-  };
+  const globeMat = new THREE.MeshStandardNodeMaterial({ color: 0x0a2a14, emissive: 0x3cff7a, emissiveIntensity: 1, roughness: 0.3 });
+  globeMat.emissiveNode = materialEmissive.mul(mix(0.4, 3.0, worldUniforms.uNight));
   add(instanced(G.globe, globeMat, globes, (g) => compose(g.x, Y0 + 2.55, g.z, 0, 1, 1, 1), { cast: false }));
 
   buildSignals(city, add);

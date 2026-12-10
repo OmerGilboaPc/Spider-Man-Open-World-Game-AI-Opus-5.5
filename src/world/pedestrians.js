@@ -1,7 +1,9 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { BLOCK, blockRect, blockIndexAt, isPark, GRID, SIDEWALK_H } from './city.js';
 import { mulberry32, pick, clamp, damp } from '../core/utils.js';
 import { worldUniforms } from './materials.js';
+import { attribute, select, vec3, float, sin, cos, abs, If, positionGeometry, normalGeometry } from 'three/tsl';
+import { preDeform, rotX, rotZ } from '../render/tsl.js';
 
 const SHIRTS = ['#2a4d8f', '#8f2a2a', '#d9d9d9', '#1c1c1c', '#3d6b3a', '#c9a227', '#6b3f8f', '#d86b2a', '#4a7a8c', '#efe6d0', '#7a5a3a', '#2f2f3a'];
 const PANTS = ['#1d2433', '#2b2b2b', '#3a3a44', '#5a4a3a', '#20304a', '#6b6b6b'];
@@ -48,72 +50,46 @@ function buildPedGeometry() {
 }
 
 function pedMaterial() {
-  const mat = new THREE.MeshStandardMaterial({ roughness: 0.8 });
-  mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uTime = worldUniforms.uTime;
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        attribute float aPart;
-        attribute vec3 aAnim; // phase, mode, amount
-        attribute vec3 aSkin;
-        attribute vec3 aPants;
-        uniform float uTime;
-        mat3 rotX(float a){ float c=cos(a), s=sin(a); return mat3(1.,0.,0., 0.,c,s, 0.,-s,c); }
-        mat3 rotZ(float a){ float c=cos(a), s=sin(a); return mat3(c,s,0., -s,c,0., 0.,0.,1.); }`
-      )
-      .replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-        {
-          float ph = aAnim.x; float mode = aAnim.y; float amt = aAnim.z;
-          float sw = sin(ph);
-          vec3 hip = vec3(0.0, 0.88, 0.0);
-          vec3 sh = vec3(0.0, 1.42, 0.0);
-          mat3 R = mat3(1.0);
-          if (aPart > 1.5 && aPart < 3.5) {
-            float side = aPart < 2.5 ? 1.0 : -1.0;
-            float a = sw * 0.55 * amt * side;
-            if (mode > 2.5 && mode < 3.5) a = sw * 0.95 * side;
-            R = rotX(a);
-            transformed = R * (transformed - hip) + hip;
-            objectNormal = R * objectNormal;
-          } else if (aPart > 3.5) {
-            float side = aPart < 4.5 ? 1.0 : -1.0;
-            if (mode > 1.5 && mode < 2.5) {
-              // cheering: arms up and waving
-              R = rotZ(side * (2.7 + sin(uTime * 9.0 + ph) * 0.35));
-            } else if (mode > 3.5) {
-              // phone up to take a photo (right arm)
-              R = side < 0.0 ? rotX(-1.9) : rotX(-0.3);
-            } else {
-              float a = -sw * 0.5 * amt * side;
-              if (mode > 2.5) a = -sw * 1.1 * side;
-              R = rotX(a) * rotZ(side * 0.06);
-            }
-            transformed = R * (transformed - sh) + sh;
-            objectNormal = R * objectNormal;
-          }
-          if (mode > 2.5 && mode < 3.5) {
-            // running lean
-            mat3 L = rotX(0.25);
-            transformed = L * (transformed - hip) + hip;
-          }
-          transformed.y += abs(cos(ph)) * 0.035 * amt;
-        }`
-      )
-      .replace(
-        '#include <color_vertex>',
-        `#include <color_vertex>
-        #if defined( USE_COLOR_ALPHA ) || defined( USE_COLOR ) || defined( USE_INSTANCING_COLOR )
-        if (aPart > 0.5 && aPart < 1.5) vColor.xyz = aSkin;
-        else if (aPart > 1.5 && aPart < 3.5) vColor.xyz = aPants;
-        #endif`
-      );
-    // beginnormal_vertex must come before begin_vertex; objectNormal is declared there, so we modify it above.
-  };
-  mat.customProgramCacheKey = () => 'ped-v1';
+  const mat = new THREE.MeshStandardNodeMaterial({ roughness: 0.8 });
+  const part = attribute('aPart', 'float'), anim = attribute('aAnim', 'vec3');
+  const isPants = part.greaterThan(1.5).and(part.lessThan(3.5));
+  mat.colorNode = select(part.greaterThan(0.5).and(part.lessThan(1.5)), attribute('aSkin', 'vec3'), select(isPants, attribute('aPants', 'vec3'), attribute('aShirt', 'vec3')));
+  preDeform(mat, () => {
+    const ph = anim.x, mode = anim.y, amt = anim.z;
+    const sw = sin(ph);
+    const hip = vec3(0.0, 0.88, 0.0), sh = vec3(0.0, 1.42, 0.0);
+    const p = vec3(positionGeometry).toVar(), n = vec3(normalGeometry).toVar();
+    If(isPants, () => {
+      const side = select(part.lessThan(2.5), float(1.0), float(-1.0));
+      const a = select(mode.greaterThan(2.5).and(mode.lessThan(3.5)), sw.mul(0.95).mul(side), sw.mul(0.55).mul(amt).mul(side));
+      p.assign(rotX(p.sub(hip), a).add(hip));
+      n.assign(rotX(n, a));
+    }).ElseIf(part.greaterThan(3.5), () => {
+      const side = select(part.lessThan(4.5), float(1.0), float(-1.0));
+      If(mode.greaterThan(1.5).and(mode.lessThan(2.5)), () => {
+        // cheering: arms up and waving
+        const a = side.mul(sin(worldUniforms.uTime.mul(9.0).add(ph)).mul(0.35).add(2.7));
+        p.assign(rotZ(p.sub(sh), a).add(sh));
+        n.assign(rotZ(n, a));
+      }).ElseIf(mode.greaterThan(3.5), () => {
+        // phone up to take a photo (right arm)
+        const a = select(side.lessThan(0.0), float(-1.9), float(-0.3));
+        p.assign(rotX(p.sub(sh), a).add(sh));
+        n.assign(rotX(n, a));
+      }).Else(() => {
+        const a = select(mode.greaterThan(2.5), sw.mul(-1.1).mul(side), sw.negate().mul(0.5).mul(amt).mul(side));
+        const b = side.mul(0.06);
+        p.assign(rotX(rotZ(p.sub(sh), b), a).add(sh));
+        n.assign(rotX(rotZ(n, b), a));
+      });
+    });
+    If(mode.greaterThan(2.5).and(mode.lessThan(3.5)), () => {
+      // running lean
+      p.assign(rotX(p.sub(hip), float(0.25)).add(hip));
+    });
+    p.y.addAssign(abs(cos(ph)).mul(0.035).mul(amt));
+    return { position: p, normal: n };
+  });
   return mat;
 }
 
@@ -124,13 +100,12 @@ export class Pedestrians {
     this.rng = mulberry32(5150);
     const geo = buildPedGeometry();
     this.anim = new Float32Array(count * 3);
-    const skin = new Float32Array(count * 3), pants = new Float32Array(count * 3);
+    const skin = new Float32Array(count * 3), pants = new Float32Array(count * 3), shirt = new Float32Array(count * 3);
     const col = new THREE.Color();
     this.mesh = new THREE.InstancedMesh(geo, pedMaterial(), count);
     this.peds = [];
     for (let i = 0; i < count; i++) {
-      col.set(pick(this.rng, SHIRTS));
-      this.mesh.setColorAt(i, col);
+      col.set(pick(this.rng, SHIRTS)).toArray(shirt, i * 3);
       col.set(pick(this.rng, SKINS)).toArray(skin, i * 3);
       col.set(pick(this.rng, PANTS)).toArray(pants, i * 3);
       const p = {
@@ -143,6 +118,7 @@ export class Pedestrians {
     geo.setAttribute('aAnim', new THREE.InstancedBufferAttribute(this.anim, 3));
     geo.setAttribute('aSkin', new THREE.InstancedBufferAttribute(skin, 3));
     geo.setAttribute('aPants', new THREE.InstancedBufferAttribute(pants, 3));
+    geo.setAttribute('aShirt', new THREE.InstancedBufferAttribute(shirt, 3));
     this.mesh.frustumCulled = false;
     this.mesh.castShadow = true;
     game.scene.add(this.mesh);

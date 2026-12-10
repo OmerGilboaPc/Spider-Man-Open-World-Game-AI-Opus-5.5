@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { DISTRICTS, HALF, ISLAND, GRID, PITCH, STREET, blockRect, isPark, districtAt } from '../world/city.js';
 import { clamp, formatTime } from '../core/utils.js';
 import { xpForLevel } from '../activities/activities.js';
@@ -459,7 +459,7 @@ export class HUD {
       { label: `Music: ${g.audio.musicOn ? 'On' : 'Off'}`, act: () => (g.audio.musicOn = !g.audio.musicOn) },
       { label: `Invert Camera Y: ${g.input.invertY ? 'On' : 'Off'}`, act: () => (g.input.invertY = !g.input.invertY) },
       { label: `Camera Sensitivity: ${g.input.sensitivity.toFixed(1)}`, act: () => (g.input.sensitivity = g.input.sensitivity >= 2 ? 0.5 : +(g.input.sensitivity + 0.25).toFixed(2)) },
-      { label: `Graphics: ${g.quality}`, act: () => g.cycleQuality() },
+      { label: `Graphics: ${g.quality} (${g.backend})`, act: () => g.cycleQuality() },
       { label: 'Reset Progress', act: () => confirm('Erase all progress?') && g.activities.resetProgress() },
     ];
   }

@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { mulberry32, valueNoise, pick, clamp } from '../core/utils.js';
 import { createBuildingMaterial } from './buildingMaterial.js';
 import { buildCityDetails } from './cityDetails.js';
@@ -1096,6 +1096,7 @@ export class City {
         styles.set(e.sty, i * 4);
       });
       geo.setAttribute('aStyle', new THREE.InstancedBufferAttribute(styles, 4));
+      bakeBuildingAttributes(mesh);
       mesh.castShadow = mesh.receiveShadow = true;
       mesh.computeBoundingSphere();
       this.group.add(mesh);
@@ -1129,6 +1130,7 @@ export class City {
         styles.set(it.style, idx * 4);
       });
       geo.setAttribute('aStyle', new THREE.InstancedBufferAttribute(styles, 4));
+      bakeBuildingAttributes(mesh);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       mesh.computeBoundingSphere();
@@ -1820,6 +1822,25 @@ function rayBox(o, inv, b, maxDist) {
   const normal = new THREE.Vector3();
   normal.setComponent(nAxis, nSign);
   return { t: tmin, normal };
+}
+
+/**
+ * The facade shader reads each box's size and colour from its own instanced attributes (the node
+ * material would otherwise multiply the instance colour in after the facade has been shaded).
+ */
+function bakeBuildingAttributes(mesh) {
+  const n = mesh.count;
+  const e = mesh.instanceMatrix.array;
+  const sc = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const o = i * 16;
+    sc[i * 3] = Math.hypot(e[o], e[o + 1], e[o + 2]);
+    sc[i * 3 + 1] = Math.hypot(e[o + 4], e[o + 5], e[o + 6]);
+    sc[i * 3 + 2] = Math.hypot(e[o + 8], e[o + 9], e[o + 10]);
+  }
+  mesh.geometry.setAttribute('aScale', new THREE.InstancedBufferAttribute(sc, 3));
+  mesh.geometry.setAttribute('aColor', new THREE.InstancedBufferAttribute(mesh.instanceColor.array.slice(0, n * 3), 3));
+  mesh.instanceColor = null;
 }
 
 function mergeGeos(geos) {

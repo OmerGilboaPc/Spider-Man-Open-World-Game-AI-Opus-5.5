@@ -1,7 +1,9 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { HALF, ISLAND, PITCH, roadCenter, GRID } from './city.js';
 import { mulberry32, clamp } from '../core/utils.js';
 import { createNightGlowMaterial, glowTexture } from './materials.js';
+import { attribute, positionGeometry, vec3, sin } from 'three/tsl';
+import { preDeform } from '../render/tsl.js';
 
 function birdGeometry() {
   const g = new THREE.BufferGeometry();
@@ -30,13 +32,8 @@ export class Ambient {
 
     // ---------------- birds: pigeon flocks on streets/roofs + circling gulls
     this.birdCount = 260;
-    const bmat = new THREE.MeshStandardMaterial({ color: 0x6a6e75, side: THREE.DoubleSide, roughness: 0.9 });
-    bmat.onBeforeCompile = (shader) => {
-      shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute float aWing;\nattribute float aFlap;')
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed.y += aWing * sin(aFlap) * 0.22;');
-    };
-    bmat.customProgramCacheKey = () => 'bird';
+    const bmat = new THREE.MeshStandardNodeMaterial({ color: 0x6a6e75, side: THREE.DoubleSide, roughness: 0.9 });
+    preDeform(bmat, () => ({ position: positionGeometry.add(vec3(0.0, attribute('aWing', 'float').mul(sin(attribute('aFlap', 'float'))).mul(0.22), 0.0)) }));
     const bgeo = birdGeometry();
     this.flap = new Float32Array(this.birdCount);
     bgeo.setAttribute('aFlap', new THREE.InstancedBufferAttribute(this.flap, 1));

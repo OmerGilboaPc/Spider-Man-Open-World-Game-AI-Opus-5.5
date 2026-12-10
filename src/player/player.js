@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { Rig, Poses } from './rig.js';
 import { WebLine } from '../core/fx.js';
 import { clamp, damp, dampAngle, lerp, UP } from '../core/utils.js';

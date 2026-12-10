@@ -1,73 +1,43 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import { Fn, vec3, vec4, float, uniform, output, positionWorld, cameraPosition, exp, max, abs, select, mix, pow, dot, normalize, length, reference } from 'three/tsl';
 
 /**
- * Global atmosphere: replaces three's fog chunks for every built-in and patched material with
- * height-based exponential fog plus directional in-scattering toward the sun (aerial perspective).
- * scene.fog must be a THREE.FogExp2; its density is used as the ground-level extinction coefficient.
+ * Global atmosphere: height-based exponential fog plus directional in-scattering toward the sun
+ * (aerial perspective), applied to every material through scene.fogNode.
+ * scene.fog stays a THREE.FogExp2 holding the colour and the ground-level extinction coefficient,
+ * so the day cycle keeps animating it as before.
  */
 export const FOG_FALLOFF = 1 / 240; // fog thins out with altitude (per metre)
 
-THREE.ShaderChunk.fog_pars_vertex = /* glsl */ `
-#ifdef USE_FOG
-  varying float vFogDepth;
-  varying vec3 vFogView;
-#endif
-`;
+export const atmosphere = {
+  sunDir: uniform(new THREE.Vector3(0, 1, 0)),
+  sunCol: uniform(new THREE.Color(1, 1, 1)),
+};
 
-THREE.ShaderChunk.fog_vertex = /* glsl */ `
-#ifdef USE_FOG
-  vFogDepth = - mvPosition.z;
-  vFogView = mvPosition.xyz;
-#endif
-`;
-
-THREE.ShaderChunk.fog_pars_fragment = /* glsl */ `
-#ifdef USE_FOG
-  uniform vec3 fogColor;
-  varying float vFogDepth;
-  varying vec3 vFogView;
-  #ifdef FOG_EXP2
-    uniform float fogDensity;
-  #else
-    uniform float fogNear;
-    uniform float fogFar;
-  #endif
-#endif
-`;
-
-THREE.ShaderChunk.fog_fragment = /* glsl */ `
-#ifdef USE_FOG
-  #ifdef FOG_EXP2
-  {
-    vec3 fogRay = transpose(mat3(viewMatrix)) * vFogView; // camera -> fragment, world space
-    float fogDist = length(fogRay);
-    vec3 fogRd = fogRay / max(fogDist, 1e-3);
-    float fd = max(fogDist - 25.0, 0.0);
-    float hb = ${FOG_FALLOFF.toFixed(6)};
-    float camH = max(cameraPosition.y, 0.0);
-    float fy = fogRd.y * hb * fd;
-    float heightTerm = abs(fy) > 1e-4 ? (1.0 - exp(-fy)) / fy : 1.0;
-    float fogAmt = fogDensity * exp(-camH * hb) * fd * heightTerm;
-    float fogFactor = 1.0 - exp(-fogAmt);
-    vec3 fogCol = fogColor;
-    #if NUM_DIR_LIGHTS > 0 && ( defined( STANDARD ) || defined( LAMBERT ) || defined( PHONG ) || defined( TOON ) )
-    {
-      vec3 sunV = directionalLights[ 0 ].direction;
-      float sunAmt = max(dot(normalize(vFogView), sunV), 0.0);
-      vec3 sc = directionalLights[ 0 ].color;
-      vec3 sunTint = sc / max(max(sc.r, max(sc.g, sc.b)), 1e-3);
-      float fl = dot(fogColor, vec3(0.333));
-      fogCol = mix(fogCol, sunTint * fl * 1.9, pow(sunAmt, 7.0) * 0.55 + pow(sunAmt, 40.0) * 0.3);
-    }
-    #endif
-    gl_FragColor.rgb = mix( gl_FragColor.rgb, fogCol, fogFactor );
-  }
-  #else
-    float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );
-    gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
-  #endif
-#endif
-`;
+export function installAtmosphere(scene) {
+  scene.fog = new THREE.FogExp2(0xb9cfe3, 0.0005);
+  const fogColor = reference('color', 'color', scene.fog);
+  const fogDensity = reference('density', 'float', scene.fog);
+  scene.fogNode = Fn(() => {
+    const ray = positionWorld.sub(cameraPosition);
+    const dist = length(ray);
+    const rd = ray.div(max(dist, 1e-3));
+    const fd = max(dist.sub(25.0), 0.0);
+    const hb = float(FOG_FALLOFF);
+    const camH = max(cameraPosition.y, 0.0);
+    const fy = rd.y.mul(hb).mul(fd);
+    const heightTerm = select(abs(fy).greaterThan(1e-4), exp(fy.negate()).oneMinus().div(fy), float(1.0));
+    const amt = fogDensity.mul(exp(camH.mul(hb).negate())).mul(fd).mul(heightTerm);
+    const factor = exp(amt.negate()).oneMinus();
+    // warm in-scattering toward the sun
+    const sunAmt = max(dot(rd, normalize(atmosphere.sunDir)), 0.0);
+    const sc = atmosphere.sunCol;
+    const sunTint = sc.div(max(max(sc.r, max(sc.g, sc.b)), 1e-3));
+    const fl = dot(fogColor, vec3(0.333));
+    const col = mix(fogColor, sunTint.mul(fl).mul(1.9), pow(sunAmt, 7.0).mul(0.55).add(pow(sunAmt, 40.0).mul(0.3)));
+    return vec4(mix(output.rgb, col, factor), output.a);
+  })();
+}
 
 /** CPU version of the fog factor (used to tint the sky horizon consistently). */
 export function fogFactorAt(density, camY, dirY, dist) {

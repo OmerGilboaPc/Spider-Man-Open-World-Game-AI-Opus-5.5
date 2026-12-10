@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { DISTRICTS, districtAt, roadCenter, HALF, PITCH, GRID, blockIndexAt, isPark } from '../world/city.js';
 import { mulberry32, clamp, formatTime, damp } from '../core/utils.js';
 import { createNightGlowMaterial, glowTexture } from '../world/materials.js';

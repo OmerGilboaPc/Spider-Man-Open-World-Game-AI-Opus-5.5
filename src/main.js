@@ -1,13 +1,12 @@
-import * as THREE from 'three';
-import './render/atmosphere.js';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { ScenePass, FinalPass } from './render/pipeline.js';
+import * as THREE from 'three/webgpu';
+import { installAtmosphere } from './render/atmosphere.js';
+import { FramePipeline } from './render/post.js';
 import { Input } from './core/input.js';
 import { Audio } from './core/audio.js';
 import { Particles } from './core/fx.js';
 import { worldUniforms } from './world/materials.js';
 import { City, DISTRICTS } from './world/city.js';
+import { loadProps } from './world/props.js';
 import { loadFacadeTextures, loadGroundTextures, groundUniforms, facadeUniforms } from './world/facadeTextures.js';
 import { Environment } from './world/environment.js';
 import { Traffic } from './world/traffic.js';
@@ -22,9 +21,12 @@ import { clamp } from './core/utils.js';
 
 const _shD = new THREE.Vector3(), _shF = new THREE.Vector3();
 const QUALITY = {
-  High: { pr: 1.5, shadow: 4096, extent: 170, bloom: true, shadows: true, ao: 12 },
-  Medium: { pr: 1, shadow: 2048, extent: 140, bloom: true, shadows: true, ao: 8 },
-  Low: { pr: 0.75, shadow: 1024, extent: 110, bloom: false, shadows: false, ao: 0 },
+  // gi: screen-space global illumination (bounce light + AO), ssr: screen-space reflections,
+  // taa: temporal anti-aliasing, ao: GTAO when GI is off
+  Ultra: { pr: 1.25, shadow: 4096, extent: 170, shadows: true, post: { gi: true, ssr: true, taa: true, bloom: true, ao: false, half: false } },
+  High: { pr: 1, shadow: 4096, extent: 170, shadows: true, post: { gi: true, ssr: true, taa: true, bloom: true, ao: false, half: true } },
+  Medium: { pr: 1, shadow: 2048, extent: 140, shadows: true, post: { gi: false, ssr: false, taa: true, bloom: true, ao: true, half: true } },
+  Low: { pr: 0.75, shadow: 1024, extent: 110, shadows: false, post: { gi: false, ssr: false, taa: false, bloom: false, ao: false, half: true } },
 };
 const _sunP = new THREE.Vector3();
 const _camF = new THREE.Vector3();
@@ -40,13 +42,18 @@ class Game {
     await setLoad(0.05, 'Starting renderer…');
     const canvas = document.getElementById('game');
     this.canvas = canvas;
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+    // WebGPU where available, WebGL 2 otherwise (same node materials and effects)
+    const forceWebGL = !navigator.gpu || new URLSearchParams(location.search).has('webgl');
+    this.renderer = new THREE.WebGPURenderer({ canvas, antialias: false, powerPreference: 'high-performance', forceWebGL });
+    await this.renderer.init();
+    this.backend = this.renderer.backend.isWebGPUBackend ? 'WebGPU' : 'WebGL 2';
     this.renderer.setSize(innerWidth, innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     // tone mapping and colour grading happen in the FinalPass
     this.renderer.toneMapping = THREE.NoToneMapping;
     this.scene = new THREE.Scene();
+    installAtmosphere(this.scene);
     this.camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.25, 9000);
 
     this.input = new Input(canvas);
@@ -64,7 +71,7 @@ class Game {
     await setLoad(0.08, 'Loading facades…');
     const lowTex = (localStorage.getItem('skyweaver-quality') || 'High') === 'Low';
     try {
-      await Promise.all([loadFacadeTextures(this.renderer, lowTex ? 512 : 1024), loadGroundTextures(this.renderer, lowTex ? 512 : 1024)]);
+      await Promise.all([loadFacadeTextures(this.renderer, lowTex ? 512 : 1024), loadGroundTextures(this.renderer, lowTex ? 512 : 1024), loadProps(this.renderer)]);
     } catch (e) {
       console.warn('facade textures unavailable, using procedural facades', e);
     }
@@ -124,7 +131,8 @@ class Game {
     this.setQuality(this.quality);
 
     await setLoad(0.95, 'Compiling shaders…');
-    this.renderer.compile(this.scene, this.camera);
+    this.renderer.setRenderTarget(null);
+    await this.post.compile();
     await setLoad(1, 'Ready');
 
     window.addEventListener('resize', () => this._resize());
@@ -149,15 +157,7 @@ class Game {
   }
 
   _setupComposer() {
-    const size = new THREE.Vector2(innerWidth, innerHeight);
-    const rt = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType });
-    this.composer = new EffectComposer(this.renderer, rt);
-    this.scenePass = new ScenePass(this.scene, this.camera);
-    this.composer.addPass(this.scenePass);
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.3, 0.55, 1.2);
-    this.composer.addPass(this.bloom);
-    this.finalPass = new FinalPass(this.scenePass.depthTexture);
-    this.composer.addPass(this.finalPass);
+    this.post = new FramePipeline(this.renderer, this.scene, this.camera);
   }
 
   setQuality(q) {
@@ -166,10 +166,7 @@ class Game {
     localStorage.setItem('skyweaver-quality', q);
     const pr = Math.min(window.devicePixelRatio || 1, Q.pr);
     this.renderer.setPixelRatio(pr);
-    this.composer.setPixelRatio(pr);
-    this.bloom.enabled = Q.bloom;
-    this.scenePass.aoEnabled = Q.ao > 0;
-    this.scenePass.aoSamples = Q.ao;
+    this.post.configure(Q.post);
     this.env.setShadowExtent(Q.extent);
     this._shExt = 0;
     this.renderer.shadowMap.enabled = Q.shadows;
@@ -185,7 +182,7 @@ class Game {
     this._resize();
   }
   cycleQuality() {
-    const order = ['High', 'Medium', 'Low'];
+    const order = ['Ultra', 'High', 'Medium', 'Low'];
     this.setQuality(order[(order.indexOf(this.quality) + 1) % order.length]);
   }
 
@@ -193,7 +190,8 @@ class Game {
     this.camera.aspect = innerWidth / innerHeight;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(innerWidth, innerHeight);
-    this.composer.setSize(innerWidth, innerHeight);
+    const pr = this.renderer.getPixelRatio();
+    this.post.setSize(innerWidth * pr, innerHeight * pr);
   }
 
   _applySettings() {
@@ -330,13 +328,13 @@ class Game {
       this.camera.fov = 60;
       this.camera.updateProjectionMatrix();
       this._worldUpdate(dt, false);
-      this.composer.render();
+      this.post.render();
       return;
     }
     if (this.mode === 'debugcam') {
       // fixed camera for screenshots / photo comparisons (set from the console)
       this._worldUpdate(dt, false);
-      this.composer.render();
+      this.post.render();
       return;
     }
     if (this.mode !== 'play') return;
@@ -350,7 +348,7 @@ class Game {
     if (this.paused) {
       this.hud.updatePause(input);
       this.audio.update(dt, { paused: true });
-      this.composer.render();
+      this.post.render();
       return;
     }
     if (this.hud.mapOpen) {
@@ -403,7 +401,7 @@ class Game {
       combat: this.player.inCombat ? 0.9 : 0,
     });
 
-    this.composer.render();
+    this.post.render();
     if (this.wantPhoto) {
       const cb = this.wantPhoto;
       this.wantPhoto = null;
@@ -446,32 +444,30 @@ class Game {
   _updatePost(dt, playing) {
     const n = worldUniforms.uNight.value;
     const env = this.env;
-    this.bloom.strength = 0.16 + 0.5 * n;
-    this.bloom.threshold = 1.5 - 0.65 * n;
-    this.bloom.radius = 0.55;
-    const u = this.finalPass.uniforms;
-    u.uTime.value = worldUniforms.uTime.value;
-    u.uExposure.value = env.exposure;
+    this.post.setBloom(0.16 + 0.5 * n, 1.5 - 0.65 * n);
+    const u = this.post.u;
+    u.time.value = worldUniforms.uTime.value;
+    u.exposure.value = env.exposure;
     // speed blur while swinging / diving fast
     let sp = 0;
     if (playing && this.player && this.player.state !== 'ground') sp = clamp((this.player.speed - 26) / 40, 0, 1) * 0.85;
-    u.uSpeed.value += (sp - u.uSpeed.value) * Math.min(1, dt * 4);
+    u.speed.value += (sp - u.speed.value) * Math.min(1, dt * 4);
     const slow = this.slowmoT > 0 ? 1 : 0;
-    u.uDesat.value += (slow * 0.55 - u.uDesat.value) * Math.min(1, dt * 8);
+    u.desat.value += (slow * 0.55 - u.desat.value) * Math.min(1, dt * 8);
     // sun position on screen for glare and lens flare
     const sd = env.sunDir;
     this.camera.getWorldDirection(_camF);
     _sunP.copy(this.camera.position).addScaledVector(sd, 1000).project(this.camera);
     const front = _camF.dot(sd) > 0.05 && Math.abs(_sunP.x) < 1.3 && Math.abs(_sunP.y) < 1.3;
-    u.uSun.value.set(_sunP.x * 0.5 + 0.5, _sunP.y * 0.5 + 0.5, front ? smoothstep01((sd.y + 0.03) / 0.12) : 0);
-    u.uSunCol.value.copy(env.k.sun).multiplyScalar(0.22 * Math.min(1.5, env.k.sunI));
+    u.sun.value.set(_sunP.x * 0.5 + 0.5, _sunP.y * 0.5 + 0.5, front ? smoothstep01((sd.y + 0.03) / 0.12) : 0);
+    u.sunCol.value.copy(env.k.sun).multiplyScalar(0.22 * Math.min(1.5, env.k.sunI));
     // colour grade: teal shadows / warm highlights by day, cool and crisp at night
     const g = 1 - n;
-    u.uLift.value.set(0.005 * n, 0.012 * g + 0.012 * n, 0.03 * g + 0.045 * n);
-    u.uGain.value.set(1.045 * g + 0.97 * n, 1.0 * g + 0.99 * n, 0.95 * g + 1.05 * n);
-    u.uGamma.value.set(1.0, 1.0, 1.0);
-    u.uSat.value = 1.14 * g + 1.12 * n;
-    u.uContrast.value = 1.12 * g + 1.1 * n;
+    u.lift.value.set(0.005 * n, 0.012 * g + 0.012 * n, 0.03 * g + 0.045 * n);
+    u.gain.value.set(1.045 * g + 0.97 * n, 1.0 * g + 0.99 * n, 0.95 * g + 1.05 * n);
+    u.gamma.value.set(1.0, 1.0, 1.0);
+    u.sat.value = 1.14 * g + 1.12 * n;
+    u.contrast.value = 1.12 * g + 1.1 * n;
   }
 }
 

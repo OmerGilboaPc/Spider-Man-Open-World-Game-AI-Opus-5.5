@@ -1,5 +1,6 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { worldUniforms } from '../world/materials.js';
+import { materialEmissive, mix } from 'three/tsl';
 import { buildBodyGeometry, buildHeadGeometry, buildLensGeometry, createBodyMaterial } from './bodyMesh.js';
 
 // Procedural articulated humanoid. Faces +Z. Limbs hang along -Y.
@@ -8,13 +9,7 @@ import { buildBodyGeometry, buildHeadGeometry, buildLensGeometry, createBodyMate
 const JOINTS = ['hips', 'spine', 'chest', 'neck', 'head', 'shL', 'elL', 'shR', 'elR', 'thL', 'knL', 'thR', 'knR'];
 
 function nightBoost(mat, day, night) {
-  mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uNight = worldUniforms.uNight;
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform float uNight;')
-      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\ntotalEmissiveRadiance *= mix(${day.toFixed(2)}, ${night.toFixed(2)}, uNight);`);
-  };
-  mat.customProgramCacheKey = () => `nb-${day}-${night}`;
+  mat.emissiveNode = materialEmissive.mul(mix(day, night, worldUniforms.uNight));
   return mat;
 }
 
@@ -23,8 +18,8 @@ export function heroMaterials() {
     suit: createBodyMaterial('hero'),
     accent: new THREE.MeshStandardMaterial({ color: 0xd4621f, roughness: 0.32, metalness: 0.45 }),
     dark: new THREE.MeshStandardMaterial({ color: 0x0b0f1a, roughness: 0.35, metalness: 0.55 }),
-    lens: nightBoost(new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xcffaff, emissiveIntensity: 1, roughness: 0.08, metalness: 0.2 }), 0.7, 1.8),
-    glow: nightBoost(new THREE.MeshStandardMaterial({ color: 0x0a1a1a, emissive: 0x38f5e2, emissiveIntensity: 1, roughness: 0.3 }), 1.6, 3.5),
+    lens: nightBoost(new THREE.MeshStandardNodeMaterial({ color: 0xffffff, emissive: 0xcffaff, emissiveIntensity: 1, roughness: 0.08, metalness: 0.2 }), 0.7, 1.8),
+    glow: nightBoost(new THREE.MeshStandardNodeMaterial({ color: 0x0a1a1a, emissive: 0x38f5e2, emissiveIntensity: 1, roughness: 0.3 }), 1.6, 3.5),
   };
 }
 

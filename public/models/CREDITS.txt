@@ -1,0 +1,4 @@
+Street furniture and rooftop units: Poly Haven (https://polyhaven.com) - licensed under CC0 1.0 Universal.
+Models: Fire Hydrant, Metal Trash Can, Painted Wooden Bench, Planter Box 01, Trashbag, Utility Box 01,
+Power Box 01, Exterior Aircon Unit, Concrete Road Barrier 02.
+Meshes were simplified, merged and meshopt-compressed; textures resized to 512 px WebP for real-time use.

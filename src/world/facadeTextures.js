@@ -1,4 +1,5 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import { texture, uniform, uniformArray } from 'three/tsl';
 
 // Photogrammetry facade materials (ambientCG, CC0), packed offline into three images per layer:
 //   fN_a.jpg  colour (AO baked in)          -> sRGB array
@@ -8,21 +9,28 @@ import * as THREE from 'three';
 // the first pier / spandrel so windows can be aligned with building corners and floor lines.
 
 export const FACADE_LAYERS = 12;
+// 1x1 placeholders keep the samplers typed as texture arrays until the photos arrive
+function placeholderArray(layers, srgb) {
+  const t = new THREE.DataArrayTexture(new Uint8Array(4 * layers).fill(128), 1, 1, layers);
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  t.needsUpdate = true;
+  return t;
+}
 export const facadeUniforms = {
-  uFacA: { value: null },
-  uFacN: { value: null },
-  uFacR: { value: null },
-  uFacMeta: { value: Array.from({ length: FACADE_LAYERS }, () => new THREE.Vector4(6, 6, 0, 0)) },
-  uFacReady: { value: 0 },
+  uFacA: texture(placeholderArray(FACADE_LAYERS, true)),
+  uFacN: texture(placeholderArray(FACADE_LAYERS, false)),
+  uFacR: texture(placeholderArray(FACADE_LAYERS, false)),
+  uFacMeta: uniformArray(Array.from({ length: FACADE_LAYERS }, () => new THREE.Vector4(6, 6, 0, 0)), 'vec4'),
+  uFacReady: uniform(0),
 };
 
 // Photographed ground / roof materials: 0 asphalt, 1 patched asphalt, 2 weathered concrete (sidewalk),
 // 3 roof gravel, 4 grey roof membrane, 5 dark concrete, 6 paving.  gN_a colour, gN_n (normal.xy, roughness)
 export const GROUND_LAYERS = 7;
 export const groundUniforms = {
-  uGndA: { value: null },
-  uGndN: { value: null },
-  uGndReady: { value: 0 },
+  uGndA: texture(placeholderArray(GROUND_LAYERS, true)),
+  uGndN: texture(placeholderArray(GROUND_LAYERS, false)),
+  uGndReady: uniform(0),
 };
 
 async function loadPixels(url, size) {
@@ -64,10 +72,10 @@ export async function loadFacadeTextures(renderer, size = 1024) {
       A.set(a, i * size * size * 4);
       N.set(n, i * size * size * 4);
       R.set(r, i * rs * rs * 4);
-      facadeUniforms.uFacMeta.value[i].set(m.rows, m.cols, m.pu, m.pv);
+      facadeUniforms.uFacMeta.array[i].set(m.rows, m.cols, m.pu, m.pv);
     })
   );
-  const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const aniso = Math.min(8, renderer.getMaxAnisotropy());
   facadeUniforms.uFacA.value = makeArray(A, size, true, aniso);
   facadeUniforms.uFacN.value = makeArray(N, size, false, aniso);
   facadeUniforms.uFacR.value = makeArray(R, rs, false, aniso);
@@ -87,7 +95,7 @@ export async function loadGroundTextures(renderer, size = 1024) {
       N.set(n, i * size * size * 4);
     })
   );
-  const aniso = Math.min(16, renderer.capabilities.getMaxAnisotropy());
+  const aniso = Math.min(16, renderer.getMaxAnisotropy());
   groundUniforms.uGndA.value = makeArray(A, size, true, aniso, GROUND_LAYERS);
   groundUniforms.uGndN.value = makeArray(N, size, false, aniso, GROUND_LAYERS);
   groundUniforms.uGndReady.value = 1;

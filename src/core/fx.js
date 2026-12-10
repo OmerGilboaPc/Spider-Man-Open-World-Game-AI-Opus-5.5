@@ -1,5 +1,6 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { glowTexture } from '../world/materials.js';
+import { instancedDynamicBufferAttribute, texture, uv, vec4 } from 'three/tsl';
 
 /** Pooled additive particles rendered as one Points cloud. */
 export class Particles {
@@ -15,25 +16,20 @@ export class Particles {
     this.baseSize = new Float32Array(max);
     this.drag = new Float32Array(max);
     this.cursor = 0;
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3));
-    geo.setAttribute('color', new THREE.BufferAttribute(this.col, 3));
-    geo.setAttribute('size', new THREE.BufferAttribute(this.size, 1));
-    const mat = new THREE.ShaderMaterial({
-      uniforms: { map: { value: glowTexture() }, scale: { value: 600 } },
-      vertexShader: `
-        attribute float size; attribute vec3 color; varying vec3 vColor;
-        uniform float scale;
-        void main(){ vColor = color; vec4 mv = modelViewMatrix * vec4(position,1.0);
-          gl_PointSize = size * scale / max(0.1, -mv.z); gl_Position = projectionMatrix * mv; }`,
-      fragmentShader: `
-        uniform sampler2D map; varying vec3 vColor;
-        void main(){ vec4 t = texture2D(map, gl_PointCoord); gl_FragColor = vec4(vColor * t.a, t.a); }`,
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    this.points = new THREE.Points(geo, mat);
+    // instanced camera-facing sprites (WebGPU has no sized points)
+    this.attrs = {
+      pos: new THREE.InstancedBufferAttribute(this.pos, 3),
+      col: new THREE.InstancedBufferAttribute(this.col, 3),
+      size: new THREE.InstancedBufferAttribute(this.size, 1),
+    };
+    for (const k in this.attrs) this.attrs[k].setUsage(THREE.DynamicDrawUsage);
+    const mat = new THREE.SpriteNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
+    mat.positionNode = instancedDynamicBufferAttribute(this.attrs.pos);
+    mat.scaleNode = instancedDynamicBufferAttribute(this.attrs.size).mul(0.85);
+    const t = texture(glowTexture(), uv());
+    mat.colorNode = vec4(instancedDynamicBufferAttribute(this.attrs.col).mul(t.a), t.a);
+    this.points = new THREE.Sprite(mat);
+    this.points.count = max;
     this.points.frustumCulled = false;
     this.mat = mat;
     scene.add(this.points);
@@ -62,7 +58,6 @@ export class Particles {
   }
 
   update(dt, viewportHeight) {
-    this.mat.uniforms.scale.value = viewportHeight * 0.6;
     for (let i = 0; i < this.max; i++) {
       if (this.life[i] <= 0) {
         this.size[i] = 0;
@@ -79,10 +74,7 @@ export class Particles {
       const t = Math.max(0, this.life[i] / this.maxLife[i]);
       this.size[i] = this.baseSize[i] * (0.4 + 0.6 * t) * Math.min(1, t * 4);
     }
-    const g = this.points.geometry;
-    g.attributes.position.needsUpdate = true;
-    g.attributes.size.needsUpdate = true;
-    g.attributes.color.needsUpdate = true;
+    for (const k in this.attrs) this.attrs[k].needsUpdate = true;
   }
 }
 
