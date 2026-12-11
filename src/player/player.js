@@ -3,6 +3,7 @@ import { Rig, Poses } from './rig.js';
 import { WebLine } from '../core/fx.js';
 import { clamp, damp, dampAngle, lerp, UP } from '../core/utils.js';
 import { ISLAND } from '../world/city.js';
+import { uv, uniform, float, vec4, pow, abs } from 'three/tsl';
 
 const HW = 0.35; // half width
 const H = 1.8; // height
@@ -59,7 +60,15 @@ export class Player {
     this.trickCount = 0;
     this.lastTrickT = 0;
     this.webShootCD = 0;
-    this.stats = { swingSpeed: 1, zipCharges: 3, damage: 1 };
+    // base stats; Game.applyStats() fills these from level, skills and suit
+    this.stats = {
+      swingSpeed: 1, zipCharges: 3, damage: 1, pump: 1, cap: 1, glideSink: 1, glideCruise: 1, sling: 1, flowGrace: 0.6, flowRate: 1,
+      regen: 9, dodgeWindow: 0.42, slowmo: 0.6, webHits: 0, focusMul: 1, bombMax: 2, bombReload: 12, bombRadius: 6, bombKnock: false,
+      comboWindow: 3.5, comboXP: 1, xpMul: 1, helpXP: 1, shockDodge: false,
+    };
+    this.bombs = 2;
+    this.bombT = 0; // recharge progress (s)
+    this.gadgetCD = 0;
     this.quat = new THREE.Quaternion();
     this.landT = 10;
     this.moveDir = new THREE.Vector3();
@@ -72,6 +81,7 @@ export class Player {
     this.groundT = 0;
     this.sling = null; // slingshot charge { t }
     this.wings = new WebWings(game.scene);
+    this.trails = [new SpeedTrail(game.scene), new SpeedTrail(game.scene)];
   }
 
   /** 0..1 bonus from chained perfect moves, lost after touching the ground for a moment. */
@@ -79,9 +89,13 @@ export class Player {
     return Math.min(this.flow, 6) / 6;
   }
 
+  gainFocus(n) {
+    this.focus = Math.min(3, this.focus + n * this.stats.focusMul);
+  }
+
   _addFlow(n = 1) {
     const before = Math.floor(this.flow);
-    this.flow = Math.min(6, this.flow + n);
+    this.flow = Math.min(6, this.flow + n * this.stats.flowRate);
     if (Math.floor(this.flow) > before && this.flow >= 3) this.game.hud.flow?.(Math.floor(this.flow));
   }
 
@@ -131,13 +145,22 @@ export class Player {
     if (moveMag > 0.01) this.moveDir.divideScalar(Math.max(1e-6, this.moveDir.length()));
 
     // regen
-    if (this.lastHurtT > 4) this.hp = Math.min(this.maxHp, this.hp + dt * 9);
+    if (this.lastHurtT > 4) this.hp = Math.min(this.maxHp, this.hp + dt * this.stats.regen);
+    // web bomb recharge
+    this.gadgetCD -= dt;
+    if (this.bombs < this.stats.bombMax) {
+      this.bombT += dt;
+      if (this.bombT >= this.stats.bombReload) {
+        this.bombT = 0;
+        this.bombs++;
+      }
+    } else this.bombT = 0;
 
     this._scanPerch(dt);
     this._combatInput(dt, moveMag);
     this._updateSling(dt);
     this.groundT = this.state === 'ground' ? this.groundT + dt : 0;
-    if (this.groundT > 0.6 && this.flow > 0) this.flow = 0;
+    if (this.groundT > this.stats.flowGrace && this.flow > 0) this.flow = 0;
 
     const busy = this.action && this.action.lock;
     if (!busy) {
@@ -257,7 +280,7 @@ export class Player {
       this.glideT += dt;
       this.game.counters.glides = (this.game.counters.glides || 0) + dt;
       // slow sink, steer the horizontal velocity, hold a cruising speed
-      this.vel.y = damp(this.vel.y, -4.2, 2.5, dt);
+      this.vel.y = damp(this.vel.y, -4.2 * this.stats.glideSink, 2.5, dt);
       let hx = Math.hypot(this.vel.x, this.vel.z);
       let ang = Math.atan2(this.vel.x, this.vel.z);
       if (moveMag > 0.1) {
@@ -266,7 +289,7 @@ export class Player {
         da = Math.atan2(Math.sin(da), Math.cos(da));
         ang += clamp(da, -1.9 * dt, 1.9 * dt) * moveMag;
       }
-      hx = clamp(damp(hx, Math.max(hx * 0.985, 24), 0.8, dt), 0, 46);
+      hx = clamp(damp(hx, Math.max(hx * 0.985, 24 * this.stats.glideCruise), 0.8, dt), 0, 46 * this.stats.glideCruise);
       this.vel.x = Math.sin(ang) * hx;
       this.vel.z = Math.cos(ang) * hx;
     } else {
@@ -468,7 +491,7 @@ export class Player {
     const tl = tang.length();
     if (tl > 0.5 && below > 0.2) {
       tang.divideScalar(tl);
-      const pump = 13 * this.stats.swingSpeed * (1 + this.flowBonus * 0.18) * below * (0.6 + 0.4 * moveMag);
+      const pump = 13 * this.stats.swingSpeed * this.stats.pump * (1 + this.flowBonus * 0.18) * below * (0.6 + 0.4 * moveMag);
       v.addScaledVector(tang, pump * dt);
     }
     // forward assist toward heading
@@ -478,7 +501,7 @@ export class Player {
     v.z += h.z * 3.5 * dt;
     // speed cap
     const sp = v.length();
-    const cap = 58 * this.stats.swingSpeed * (1 + this.flowBonus * 0.14);
+    const cap = 58 * this.stats.swingSpeed * this.stats.cap * (1 + this.flowBonus * 0.14);
     if (sp > cap) v.multiplyScalar(cap / sp);
 
     // reel in & ground clearance
@@ -592,7 +615,7 @@ export class Player {
       this.game.hud.progress(null);
       return;
     }
-    sl.t = Math.min(1.2, sl.t + dt);
+    sl.t = Math.min(1.2, sl.t + dt * (this.stats.sling > 1 ? 1.35 : 1));
     const f = this.game.cam.forward(_v).setY(0).normalize();
     this.yaw = dampAngle(this.yaw, Math.atan2(f.x, f.z), 10, dt);
     const r = _v2.set(-f.z, 0, f.x);
@@ -614,7 +637,8 @@ export class Player {
       this.webR.release();
       this.game.hud.progress(null);
       if (sl.t < 0.25) return;
-      const up = 15 + 22 * k, fw = 16 + 26 * k;
+      const sm = this.stats.sling;
+      const up = (15 + 22 * k) * Math.sqrt(sm), fw = (16 + 26 * k) * sm;
       this.vel.set(f.x * fw, up, f.z * fw);
       this.setState('air');
       this.jumpHold = 0;
@@ -900,6 +924,7 @@ export class Player {
       this.game.fx.burst(this.pos.clone().setY(this.pos.y + 1), 30, { speed: 4, up: 3, color: [0.3, 1, 0.8], size: 0.5, life: 0.8 });
       this.game.audio.collect();
     }
+    if (input.pressed('gadget')) this.throwBomb();
     if (this.state === 'zip' || this.state === 'wall') return;
     // point launch (or start charging a slingshot when there is nothing to launch to)
     if (input.pressed('launch') && !this.action) {
@@ -932,7 +957,7 @@ export class Player {
           this.game.audio.whoosh(0.8);
         }
       } else if (!this.action || this.action.type !== 'dodge') {
-        const perfect = combat.isThreatened(this.pos, 0.42);
+        const perfect = combat.isThreatened(this.pos, this.stats.dodgeWindow);
         const dir = moveMag > 0.2 ? this.moveDir.clone() : new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
         this.action = { type: 'dodge', t: 0, dur: 0.42, dir, lock: false, perfect };
         this.invuln = 0.45;
@@ -949,8 +974,9 @@ export class Player {
         this._startFlip(Math.random() < 0.5 ? 1 : -1, 0.42, 1, 'z');
         this.game.audio.swish();
         if (perfect) {
-          this.game.setSlowmo(0.25, 0.6);
-          this.focus = Math.min(3, this.focus + 0.25);
+          this.game.setSlowmo(0.25, this.stats.slowmo);
+          this.gainFocus(0.25);
+          if (this.stats.shockDodge) combat.shockwave(this.pos, 5);
           this.game.onStyle?.('Perfect Dodge', 10);
           this.invuln = 0.9;
         }
@@ -987,9 +1013,36 @@ export class Player {
     }
   }
 
+  /** Web bomb gadget: lobbed at the best target (or ahead), webs up everything in the blast. */
+  throwBomb() {
+    if (this.gadgetCD > 0 || this.respawnT > 0) return false;
+    if (this.bombs <= 0) {
+      this.game.hud.toast('Web bombs recharging…');
+      this.game.audio.ui?.();
+      return false;
+    }
+    this.bombs--;
+    this.gadgetCD = 0.35;
+    const tgt = this.game.combat.findTarget(this.pos, this._aimDir(), 28);
+    let to;
+    if (tgt) to = tgt.chestPos(new THREE.Vector3()).setY(tgt.pos.y + 0.4);
+    else {
+      const f = this.game.cam.forward(new THREE.Vector3());
+      to = this.pos.clone().addScaledVector(f.setY(Math.min(f.y, 0.1)).normalize(), 16);
+      to.y = Math.max(this.game.city.groundHeight(to.x, to.z, this.pos.y + 2), this.pos.y - 14);
+    }
+    this.rig.handWorld('R', _v3);
+    this.game.combat.throwBomb(_v3.clone(), to);
+    this.webPoseT = 0.3;
+    this.game.audio.thwip();
+    this.game.counters.bombs = (this.game.counters.bombs || 0) + 1;
+    return true;
+  }
+
   /** Web shot aimed at a mini-game target (drone, holo-targets). */
   _miniShot() {
-    const hit = this.game.minigames?.onWebShot(this.pos, this._aimDir().normalize());
+    const aim = this._aimDir().normalize();
+    const hit = this.game.story?.onWebShot(this.pos, aim) || this.game.minigames?.onWebShot(this.pos, aim);
     if (!hit) return false;
     this.game.audio.thwip();
     this.webPoseT = 0.25;
@@ -1055,7 +1108,7 @@ export class Player {
           a.hit = true;
           const heavy = a.combo === 3;
           combat.damageEnemy(tgt, (heavy ? 36 : 20) * this.stats.damage, _v2.copy(to).normalize(), heavy ? 'launch' : 'hit');
-          this.focus = Math.min(3, this.focus + 0.12);
+          this.gainFocus(0.12);
         }
       } else {
         this.vel.x *= 0.85;
@@ -1088,7 +1141,7 @@ export class Player {
         this.action = null;
         this.setState('air');
         this._startFlip(1, 0.5);
-        this.focus = Math.min(3, this.focus + 0.2);
+        this.gainFocus(0.2);
         return;
       }
       to.divideScalar(d);
@@ -1139,6 +1192,7 @@ export class Player {
     this.hp -= dmg;
     this.lastHurtT = 0;
     this.game.minigames?.onHeroHurt();
+    this.game.story?.onHeroHurt();
     this.invuln = 0.5;
     this.game.audio.hurt();
     this.game.cam.shake(0.6);
@@ -1295,6 +1349,11 @@ export class Player {
     rig.root.updateMatrixWorld(true);
     if (this._miniWebT > 0 && (this._miniWebT -= dt) <= 0 && this.state !== 'swing') this.webR.release();
     this.wings.update(dt, this.gliding && st === 'air' && !this.flip, rig);
+    // wind trails off the hands at speed
+    const fast = st !== 'ground' && st !== 'perch' && st !== 'wall' && this.respawnT <= 0 ? clamp((sp - 24) / 26, 0, 1) : 0;
+    const camPos = this.game.camera.position;
+    this.trails[0].update(dt, rig.handWorld('L', _v3), fast, camPos);
+    this.trails[1].update(dt, rig.handWorld('R', _v3), fast, camPos);
 
     // web lines follow hands
     const hR = rig.handWorld('R', new THREE.Vector3());
@@ -1319,6 +1378,77 @@ export class Player {
     return Math.abs(this.pos.x) > ISLAND || Math.abs(this.pos.z) > ISLAND;
   }
 }
+
+// Thin camera-facing ribbon that follows a point (hands) while moving fast.
+class SpeedTrail {
+  constructor(scene, n = 22) {
+    this.n = n;
+    this.pts = Array.from({ length: n }, () => new THREE.Vector3());
+    this.pos = new Float32Array(n * 2 * 3);
+    const uvs = new Float32Array(n * 2 * 2);
+    const idx = [];
+    for (let i = 0; i < n; i++) {
+      uvs.set([i / (n - 1), 0, i / (n - 1), 1], i * 4);
+      if (i < n - 1) idx.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.setIndex(idx);
+    this.strength = uniform(0);
+    const mat = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false });
+    const age = uv().x;
+    const across = abs(uv().y.mul(2).sub(1)).oneMinus();
+    mat.colorNode = vec4(0.75, 0.92, 1.0, 1.0);
+    mat.opacityNode = pow(age.oneMinus(), float(1.6)).mul(across).mul(this.strength).mul(0.22);
+    this.mesh = new THREE.Mesh(geo, mat);
+    this.mesh.frustumCulled = false;
+    this.mesh.visible = false;
+    this.mesh.renderOrder = 3;
+    scene.add(this.mesh);
+    this.k = 0;
+    this.primed = false;
+  }
+  update(dt, p, k, camPos) {
+    this.k = damp(this.k, k, k > this.k ? 6 : 3, dt);
+    this.strength.value = this.k;
+    if (this.k < 0.02) {
+      this.mesh.visible = false;
+      this.primed = false;
+      return;
+    }
+    const P = this.pts;
+    if (!this.primed) {
+      for (const q of P) q.copy(p);
+      this.primed = true;
+    }
+    for (let i = P.length - 1; i > 0; i--) P[i].copy(P[i - 1]);
+    P[0].copy(p);
+    const t = _tA, v = _tB, s = _tC;
+    // cap the ribbon to a few metres and fade it out near the camera so it never smears across the view
+    let len = 0;
+    for (let i = 0; i < P.length; i++) {
+      if (i > 0) {
+        const seg = P[i].distanceTo(P[i - 1]);
+        if (len + seg > 7) P[i].copy(P[i - 1]);
+        else len += seg;
+      }
+      const a = P[Math.max(0, i - 1)], b = P[Math.min(P.length - 1, i + 1)];
+      t.subVectors(a, b);
+      v.subVectors(camPos, P[i]);
+      const camD = v.length();
+      s.crossVectors(t, v);
+      const l = s.length();
+      const w = 0.05 * (1 - i / P.length) * clamp((camD - 2.5) / 3, 0, 1);
+      if (l > 1e-5) s.multiplyScalar(w / l);
+      else s.set(0, 0, 0);
+      this.pos.set([P[i].x - s.x, P[i].y - s.y, P[i].z - s.z, P[i].x + s.x, P[i].y + s.y, P[i].z + s.z], i * 6);
+    }
+    this.mesh.geometry.attributes.position.needsUpdate = true;
+    this.mesh.visible = true;
+  }
+}
+const _tA = new THREE.Vector3(), _tB = new THREE.Vector3(), _tC = new THREE.Vector3();
 
 // Translucent web membranes between arms and body while gliding.
 class WebWings {

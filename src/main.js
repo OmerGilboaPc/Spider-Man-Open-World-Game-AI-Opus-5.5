@@ -15,11 +15,14 @@ import { Ambient } from './world/ambient.js';
 import { Pigeons } from './world/wildlife.js';
 import { Weather } from './world/weather.js';
 import { Player } from './player/player.js';
+import { Poses } from './player/rig.js';
 import { CameraRig } from './player/cameraRig.js';
 import { Combat } from './combat/combat.js';
 import { Activities } from './activities/activities.js';
 import { MiniGames } from './activities/minigames.js';
+import { Story } from './activities/story.js';
 import { HUD } from './ui/hud.js';
+import { Progression } from './progression/progression.js';
 import { clamp } from './core/utils.js';
 
 const _shD = new THREE.Vector3(), _shF = new THREE.Vector3();
@@ -32,6 +35,7 @@ const QUALITY = {
   Low: { pr: 0.75, shadow: 1024, extent: 110, shadows: false, post: { gi: false, ssr: false, taa: false, bloom: false, ao: false, half: true } },
 };
 const _sunP = new THREE.Vector3();
+const _up = new THREE.Vector3(0, 1, 0);
 const _camF = new THREE.Vector3();
 const nextFrame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
 
@@ -42,6 +46,18 @@ class Game {
       document.getElementById('load-text').textContent = text;
       await nextFrame();
     };
+    const tips = [
+      ['SWINGING', 'Release the swing at the top of the arc for a Perfect Release and a burst of speed.'],
+      ['WEB WINGS', 'Hold jump while falling to glide. Featherfall in the skill tree makes you glide further.'],
+      ['COMBAT', 'Dodge just before an enemy strikes, when the warning turns red, for a Perfect Dodge and slow motion.'],
+      ['GADGETS', 'Web bombs web up every enemy in the blast. Webbed enemies take 60% more damage.'],
+      ['SUITS', 'Each suit has its own perk. Unlock them by playing and equip them from the Hero menu.'],
+      ['STYLE', 'Chain moves without touching the ground to build your style combo and bank bonus XP.'],
+      ['THE CITY', 'Sync Comm Towers to reveal challenges, caches and races on your map.'],
+      ['BOSSES', 'Ground slams can be avoided by jumping or dodging out of the ring before it turns red.'],
+    ];
+    const tip = tips[Math.floor(Math.random() * tips.length)];
+    document.getElementById('load-tip').innerHTML = `<b>TIP · ${tip[0]}</b>${tip[1]}`;
     await setLoad(0.05, 'Starting renderer…');
     const canvas = document.getElementById('game');
     this.canvas = canvas;
@@ -119,7 +135,11 @@ class Game {
     this.hud = new HUD(this);
     this.activities = new Activities(this);
     this.minigames = new MiniGames(this);
-    this._applyLevel(this.activities.save.level, true);
+    this.story = new Story(this);
+    this.progression = new Progression(this);
+    this.progression.applySuit();
+    this.applyStats();
+    this.player.bombs = this.player.stats.bombMax;
     this._applySettings();
 
     // scan pulse effect
@@ -150,6 +170,7 @@ class Game {
     document.getElementById('title').style.display = 'flex';
     document.getElementById('title').addEventListener('click', () => this.startGame());
     this._updateStartText();
+    this._continueInfo();
     this.mode = 'title';
     this.titleT = 0;
     this.last = performance.now();
@@ -160,6 +181,22 @@ class Game {
     const el = document.getElementById('start-text');
     if (!el) return;
     el.innerHTML = this.input.device === 'keyboard' ? 'Click or press <b>SPACE</b> to begin' : `Press ${this.input.glyph('jump')} to begin`;
+  }
+
+  _continueInfo() {
+    const s = this.activities.save;
+    const el = document.getElementById('continue-info');
+    if (!el) return;
+    const st = this.activities.stats();
+    const fresh = s.level === 1 && s.xp === 0 && s.tutorial === 0;
+    if (fresh) {
+      el.innerHTML = 'NEW GAME';
+      return;
+    }
+    const parts = [st.towers / st.towersTotal, st.caches / st.cachesTotal, st.photos / st.photosTotal, st.races / st.racesTotal, st.minis / Math.max(1, st.minisTotal), this.story.save.done.length / 5];
+    const pct = Math.round((parts.reduce((a, b) => a + b, 0) / parts.length) * 100);
+    const next = this.story.next;
+    el.innerHTML = `CONTINUE · Level <b>${s.level}</b> · <b>${pct}%</b> complete · ${next ? `Next: <b>${next.title}</b>` : '<b>Story complete</b>'}<div class="pbar"><i style="width:${pct}%"></i></div>`;
   }
 
   _setupComposer() {
@@ -202,9 +239,19 @@ class Game {
     if (st.invertY !== undefined) this.input.invertY = st.invertY;
     if (st.sensitivity) this.input.sensitivity = st.sensitivity;
     if (st.music !== undefined) this.audio.musicOn = st.music;
+    this.settings = { fov: 68, minimal: false, subs: true, shake: 1, blur: 1, ...(st.extra || {}) };
+    this._applyExtra();
+  }
+  _applyExtra() {
+    const x = this.settings;
+    this.cam.baseFov = x.fov;
+    this.cam.shakeScale = x.shake;
+    this.hud.minimal = x.minimal;
+    this.hud.root.classList.toggle('minimal', x.minimal);
+    this.hud.subsOn = x.subs;
   }
   _saveSettings() {
-    this.activities.save.settings = { invertY: this.input.invertY, sensitivity: this.input.sensitivity, music: this.audio.musicOn };
+    this.activities.save.settings = { invertY: this.input.invertY, sensitivity: this.input.sensitivity, music: this.audio.musicOn, extra: this.settings };
     this.activities.persist();
   }
 
@@ -224,7 +271,7 @@ class Game {
 
   // ------------------------------------------------------------- game hooks
   tryInteract() {
-    return this.minigames.tryInteract() || this.activities.tryInteract();
+    return this.story.tryInteract() || this.minigames.tryInteract() || this.activities.tryInteract();
   }
   hitstop(t) {
     this.hitstopT = Math.max(this.hitstopT, t);
@@ -239,7 +286,7 @@ class Game {
     this.styleXP += xp * 0.5;
     if (name.startsWith('Perfect')) this.player.focus = Math.min(3, this.player.focus + 0.1);
     // combo: each move adds points and nudges the multiplier; the chain stays alive while you keep moving
-    const c = (this.combo ||= { pts: 0, mult: 1, t: 0, window: 3.5, n: 0, last: '' });
+    const c = (this.combo ||= { pts: 0, mult: 1, t: 0, window: this.player.stats.comboWindow, n: 0, last: '' });
     c.pts += xp * 10;
     c.n++;
     c.mult = Math.min(5, 1 + c.n * 0.12 + (name.startsWith('Perfect') ? 0.2 : 0));
@@ -257,7 +304,7 @@ class Game {
     if (c.t >= c.window) {
       const score = Math.round(c.pts * c.mult);
       if (score >= 40) {
-        const xp = Math.round(score / 20);
+        const xp = Math.round((score / 20) * this.player.stats.comboXP);
         this.activities.addXP(xp, 'Style Combo');
         this.activities.save.bestCombo = Math.max(this.activities.save.bestCombo || 0, score);
         this.minigames?.onComboBank?.(score);
@@ -275,6 +322,7 @@ class Game {
   onHeroLanding(pos, impact) {
     if (impact > 12) this.pigeons.scare(pos, 18);
     this.minigames.onLanding(impact);
+    this.story.onLanding(impact);
     if (impact > 30) {
       const n = this.peds.react(pos, 18, 'cheer');
       if (n > 0) {
@@ -296,25 +344,87 @@ class Game {
       if (this.activities.crime) this.activities._endCrime(false);
     }, 900);
     this.minigames.onHeroDown();
+    this.story.onHeroDown();
   }
   onLevelUp(level) {
-    this._applyLevel(level);
+    const prevZips = this.player.stats.zipCharges;
+    this.applyStats();
+    this.player.hp = this.player.maxHp;
+    let perks = `+1 Skill Point · +8 Health · +6% Damage`;
+    if (this.player.stats.zipCharges > prevZips) perks += ' · +1 Web Zip charge';
+    this.hud.levelUp(level, `${perks}<br><em>${this.input.glyph('menu')} Hero menu to spend points</em>`);
     this.audio.levelUp();
     this.input.rumble(0.5, 0.8, 300);
   }
-  _applyLevel(level, silent = false) {
-    const p = this.player;
-    const prevZips = p.stats.zipCharges;
-    p.maxHp = 100 + (level - 1) * 8;
-    p.stats.swingSpeed = Math.min(1.25, 1 + (level - 1) * 0.025);
-    p.stats.damage = 1 + (level - 1) * 0.06;
-    p.stats.zipCharges = 3 + (level >= 4 ? 1 : 0) + (level >= 8 ? 1 : 0);
-    p.hp = p.maxHp;
-    if (!silent) {
-      let perks = `+8 Health · +2.5% Swing Speed · +6% Damage`;
-      if (p.stats.zipCharges > prevZips) perks += ' · +1 Web Zip charge';
-      this.hud.levelUp(level, perks);
+  /** Recompute hero stats from level, unlocked skills and the equipped suit. */
+  applyStats() {
+    const p = this.player, S = p.stats;
+    const lv = this.activities.save.level;
+    const pr = this.progression;
+    const h = (id) => (pr.has(id) ? 1 : 0);
+    const suit = pr.suit.id;
+    p.maxHp = 100 + (lv - 1) * 8 + h('ironWeave') * 30;
+    p.hp = Math.min(p.hp, p.maxHp);
+    S.swingSpeed = Math.min(1.25, 1 + (lv - 1) * 0.025);
+    S.pump = h('momentum') ? 1.12 : 1;
+    S.cap = h('momentum') ? 1.08 : 1;
+    S.damage = (1 + (lv - 1) * 0.06) * (h('heavyHitter') ? 1.15 : 1) * (suit === 'crimson' ? 1.1 : 1);
+    S.zipCharges = 3 + (lv >= 4 ? 1 : 0) + (lv >= 8 ? 1 : 0) + h('zipReserve');
+    S.glideSink = h('featherfall') ? 0.65 : 1;
+    S.glideCruise = h('featherfall') ? 1.2 : 1;
+    S.sling = h('slingPlus') ? 1.3 : 1;
+    S.flowGrace = h('flowState') ? 1.8 : 0.6;
+    S.flowRate = h('flowState') ? 2 : 1;
+    S.regen = h('ironWeave') ? 14 : 9;
+    S.dodgeWindow = h('evasive') ? 0.6 : 0.42;
+    S.slowmo = h('evasive') ? 0.95 : 0.6;
+    S.webHits = h('webMaster');
+    S.focusMul = (h('focusFlow') ? 1.4 : 1) * (suit === 'midnight' ? 1.25 : 1);
+    S.bombMax = 2 + h('bombCharge');
+    S.bombReload = (h('bombReload') ? 7 : 12) * (suit === 'arctic' ? 0.75 : 1);
+    S.bombRadius = h('bombBlast') ? 9 : 6;
+    S.bombKnock = !!h('bombBlast');
+    S.comboWindow = h('styleMaster') ? 5 : 3.5;
+    S.comboXP = h('styleMaster') ? 1.25 : 1;
+    S.xpMul = suit === 'retro' ? 1.1 : 1;
+    S.helpXP = h('crowdFavorite') ? 1.2 : 1;
+    S.shockDodge = suit === 'storm';
+  }
+  openHero(open, tab) {
+    if (open && (this.paused || this.hud.mapOpen)) {
+      if (this.paused) this.togglePause(false);
     }
+    this.heroOpen = open;
+    this.hud.openHero(open, tab);
+    this.audio.ui();
+    if (open && document.pointerLockElement) document.exitPointerLock();
+  }
+  /** Showcase camera for the Hero menu: hero framed on the right, standing in an idle pose. */
+  _heroShowcase(dt) {
+    const p = this.player;
+    this._showT = (this._showT || 0) + dt;
+    p.rig.setPose(Poses.heroIdle(this._showT));
+    p.rig.body.rotation.set(0, 0, 0);
+    p.rig.body.position.set(0, -0.95, 0);
+    const yaw = p.yaw;
+    p.rig.root.quaternion.setFromAxisAngle(_up, yaw);
+    p.rig.root.position.set(p.pos.x, p.pos.y + 0.95, p.pos.z);
+    p.rig.update(dt, 10);
+    p.rig.root.updateMatrixWorld(true);
+    p.wings.update(dt, false, p.rig);
+    for (const t of p.trails) t.mesh.visible = false;
+    p.webL.release();
+    p.webR.release();
+    const orbit = yaw + 0.35 + Math.sin(this._showT * 0.25) * 0.25 + (this.hud.heroSpin || 0);
+    const fx = Math.sin(orbit), fz = Math.cos(orbit);
+    const d = 4.7;
+    // shift the view so the hero stands right of the menu panel
+    const lx = -fz, lz = fx; // screen-left as seen from the camera
+    const k = 1.45 * (innerWidth / innerHeight) / 1.78;
+    this.camera.position.set(p.pos.x + fx * d + lx * k, p.pos.y + 1.15, p.pos.z + fz * d + lz * k);
+    this.camera.lookAt(p.pos.x + lx * k, p.pos.y + 0.9, p.pos.z + lz * k);
+    this.camera.fov = 40;
+    this.camera.updateProjectionMatrix();
   }
   pulseScan(pos, color) {
     this.scanRing.position.set(pos.x, pos.y + 2, pos.z);
@@ -375,6 +485,19 @@ class Game {
     }
     if (this.mode !== 'play') return;
 
+    // hero menu (skills / suits / journal)
+    if (this.heroOpen) {
+      this.hud.updateHero(dt, input);
+      this._heroShowcase(dt);
+      this._worldUpdate(dt * 0.25, true);
+      this.audio.update(dt, { paused: true });
+      this.post.render();
+      return;
+    }
+    if (input.pressed('menu') && !this.paused && !this.hud.mapOpen) {
+      this.openHero(true);
+      return;
+    }
     // menus
     if (input.pressed('pause') && !this.hud.mapOpen) this.togglePause(!this.paused);
     if (input.pressed('map') && !this.paused) {
@@ -408,10 +531,16 @@ class Game {
     if (input.pressed('photo')) this.activities.tryPhoto();
     if (input.pressed('scan') && !input.held('finisherL')) this.cam.recenter = true;
 
+    this._unlockT = (this._unlockT || 0) + dt;
+    if (this._unlockT > 2) {
+      this._unlockT = 0;
+      this.progression.checkUnlocks();
+    }
     this.player.update(gdt);
     this.combat.update(gdt);
     this.activities.update(gdt);
     this.minigames.update(gdt);
+    this.story.update(gdt);
     this._worldUpdate(gdt, true);
     this.cam.update(Math.max(gdt, dt * 0.35), this.player, input);
     this.hud.update(dt);
@@ -493,7 +622,7 @@ class Game {
     u.exposure.value = env.exposure;
     // speed blur while swinging / diving fast
     let sp = 0;
-    if (playing && this.player && this.player.state !== 'ground') sp = clamp((this.player.speed - 26) / 40, 0, 1) * 0.85;
+    if (playing && this.player && this.player.state !== 'ground') sp = clamp((this.player.speed - 26) / 40, 0, 1) * 0.85 * (this.settings?.blur ?? 1);
     u.speed.value += (sp - u.speed.value) * Math.min(1, dt * 4);
     const slow = this.slowmoT > 0 ? 1 : 0;
     u.desat.value += (slow * 0.55 - u.desat.value) * Math.min(1, dt * 8);

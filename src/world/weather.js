@@ -43,6 +43,22 @@ export class Weather {
     this.lines.renderOrder = 4;
     game.scene.add(this.lines);
     this.speed = 34;
+    // lightning: a jagged additive bolt far away, a sky flash and delayed thunder
+    this.flash = 0;
+    this.boltT = 0;
+    this.nextBolt = 6 + this.rng() * 10;
+    this.boltGeo = new THREE.BufferGeometry();
+    this.boltPos = new Float32Array(64 * 2 * 3);
+    this.boltGeo.setAttribute('position', new THREE.BufferAttribute(this.boltPos, 3));
+    const idx = [];
+    for (let i = 0; i < 63; i++) idx.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
+    this.boltGeo.setIndex(idx);
+    this.boltMat = new THREE.MeshBasicMaterial({ color: 0xd8e4ff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, side: THREE.DoubleSide });
+    this.bolt = new THREE.Mesh(this.boltGeo, this.boltMat);
+    this.bolt.frustumCulled = false;
+    this.bolt.visible = false;
+    game.scene.add(this.bolt);
+    this.splashT = 0;
   }
 
   set(kind) {
@@ -65,7 +81,37 @@ export class Weather {
       scene.fog.density *= 1 + 0.9 * c + 0.6 * this.rain;
       scene.fog.color.lerp(_grey.setRGB(0.42, 0.45, 0.5).multiplyScalar(1 - 0.7 * worldUniforms.uNight.value), c * 0.6);
     }
-    env.exposure *= 1 + 0.18 * c;
+    env.exposure *= 1 + 0.18 * c + this.flash * (1.2 + 2 * worldUniforms.uNight.value);
+    env.hemi.intensity *= 1 + this.flash * 3;
+  }
+
+  _strike(camera) {
+    const game = this.game;
+    const cp = camera.position;
+    const ang = this.rng() * Math.PI * 2;
+    const dist = 700 + this.rng() * 1100;
+    const base = new THREE.Vector3(cp.x + Math.cos(ang) * dist, 0, cp.z + Math.sin(ang) * dist);
+    const top = 650 + this.rng() * 200;
+    // jagged path from cloud base to the ground, ribbon facing the camera
+    const toCam = new THREE.Vector3(cp.x - base.x, 0, cp.z - base.z).normalize();
+    const side = new THREE.Vector3(-toCam.z, 0, toCam.x);
+    const P = this.boltPos;
+    let x = 0, z = 0;
+    for (let i = 0; i < 64; i++) {
+      const t = i / 63;
+      x += (this.rng() - 0.5) * 34;
+      z += (this.rng() - 0.5) * 10;
+      const y = top * (1 - t);
+      const w = 2.6 * (1 - t * 0.6);
+      const cx = base.x + side.x * x + toCam.x * z, cz = base.z + side.z * x + toCam.z * z;
+      P.set([cx - side.x * w, y, cz - side.z * w, cx + side.x * w, y, cz + side.z * w], i * 6);
+    }
+    this.boltGeo.attributes.position.needsUpdate = true;
+    this.boltGeo.computeBoundingSphere();
+    this.bolt.visible = true;
+    this.boltT = 0;
+    const delay = dist / 340;
+    setTimeout(() => game.audio.thunder?.(dist / 700), Math.min(4, delay) * 1000);
   }
 
   update(dt, camera) {
@@ -84,9 +130,41 @@ export class Weather {
     worldUniforms.uWet.value = this.wet;
     worldUniforms.uCloud.value = this.cloud;
 
+    // lightning during heavy rain
+    this.flash = Math.max(0, this.flash - dt * 3.5);
+    if (this.bolt.visible) {
+      this.boltT += dt;
+      const flick = this.boltT < 0.08 ? 1 : this.boltT < 0.14 ? 0.2 : this.boltT < 0.24 ? 0.9 : Math.max(0, 1 - (this.boltT - 0.24) * 4);
+      this.boltMat.opacity = flick;
+      this.flash = Math.max(this.flash, flick * 0.55);
+      if (this.boltT > 0.5) this.bolt.visible = false;
+    }
+    if (this.rain > 0.75) {
+      this.nextBolt -= dt;
+      if (this.nextBolt <= 0) {
+        this.nextBolt = 7 + this.rng() * 16;
+        this._strike(camera);
+      }
+    }
+
     const on = this.rain > 0.02;
     this.lines.visible = on;
     if (!on) return;
+    // splashes on the ground around the player
+    const fx = this.game.fx;
+    const pp = this.game.player?.pos;
+    if (pp && this.game.mode === 'play') {
+      this.splashT += dt * this.rain * 70;
+      const city = this.game.city;
+      while (this.splashT > 1) {
+        this.splashT -= 1;
+        const sx = pp.x + (this.rng() - 0.5) * 36, sz = pp.z + (this.rng() - 0.5) * 36;
+        const gy = city.groundHeight(sx, sz, pp.y + 20);
+        if (Math.abs(gy - pp.y) > 25) continue;
+        _sp.set(sx, gy + 0.05, sz);
+        fx.emit(_sp, _sv.set((this.rng() - 0.5) * 1.2, 1.4 + this.rng() * 1.2, (this.rng() - 0.5) * 1.2), { color: [0.32, 0.36, 0.42], size: 0.16, life: 0.22, gravity: 14 });
+      }
+    }
     this.mat.opacity = 0.16 * this.rain;
     this.mat.color.setRGB(0.78, 0.83, 0.88).multiplyScalar(1 - 0.55 * worldUniforms.uNight.value);
     const cp = camera.position;
@@ -124,3 +202,5 @@ export class Weather {
   }
 }
 const _grey = new THREE.Color();
+const _sp = new THREE.Vector3();
+const _sv = new THREE.Vector3();

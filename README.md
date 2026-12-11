@@ -26,6 +26,8 @@ Open the URL Vite prints (usually http://localhost:5173). A gamepad is recommend
 | Attack combo / air trick | X | Left mouse |
 | Web strike / interact | Y | Right mouse / F |
 | Web shooter | RB | R |
+| Web bomb gadget | D-pad right | B |
+| Hero menu (skills, suits, journal) | D-pad left | K |
 | Finisher (1 focus bar) | L3 + R3 | G |
 | Heal (1 focus bar) | D-pad down | H |
 | Photo mode (landmarks) | D-pad up | T |
@@ -35,6 +37,16 @@ Open the URL Vite prints (usually http://localhost:5173). A gamepad is recommend
 
 ## Features
 
+- **Story campaign:** five missions against **the Static**, a voice on the radio who has hijacked the city's power grid.
+  - Radio dialogue with subtitles from your tech partner Mara and other characters.
+  - Mission types include fights, rooftop jammer hacks, a timed hospital delivery and a drone swarm chase.
+  - The finale is a boss fight against **Overclock**, an armoured enforcer with telegraphed ground slams and shield phases powered by his crew.
+  - Each mission earns XP and a skill point. Checkpoints restart the current step if you go down.
+- **Hero menu:**
+  - **Skills:** a skill tree of 15 skills across Traversal, Combat and Gadgets, such as Momentum, Featherfall, Iron Weave, Evasive, Web Master, Shockweb and Showboat. You earn 1 point per level and 1 per story mission.
+  - **Suits:** six suits, each with its own perk, unlocked by levelling, collecting caches, winning golds, stopping crimes and finishing the story. Preview them live on the hero.
+  - **Journal:** story progress, every challenge with its medal, and city stats. Set a waypoint from any entry.
+- **Web bomb gadget:** a lobbed web grenade that webs up every enemy in its blast. It has charges and a recharge, and skills make it stronger.
 - **Web-swinging:** pendulum physics with momentum, pumping at the bottom of the arc, swing-jumps, web zips, point launches, dives, wall-running and perching. A dynamic camera adds FOV kick, speed lines and wind audio.
   - **Perfect releases:** let go on the rising part of the arc for a speed boost. Chaining perfect moves builds **Flow**, which makes swings faster until you touch the ground.
   - **Web wings:** glide across the city while holding jump.
@@ -47,7 +59,9 @@ Open the URL Vite prints (usually http://localhost:5173). A gamepad is recommend
   - Traffic with working lights and patrolling police cruisers.
   - Over 400 pedestrians: they chat in pairs, film you with their phones as you swing overhead, cheer and flee.
   - Pigeons that scatter when you land, plus birds, helicopters, a blimp, boats and steam vents.
-  - A day–night cycle with lit windows at night, and dynamic weather (clear, overcast, rain) with wet, reflective streets.
+  - A day–night cycle with lit windows at night.
+  - Dynamic weather (clear, overcast, rain) with wet, reflective streets, rain splashes, and lightning with rolling thunder in storms.
+  - Wind trails off your hands at high speed.
 - **Activities:**
   - Comm towers (they reveal the map and unlock fast travel).
   - 36 Signal Caches.
@@ -61,8 +75,19 @@ Open the URL Vite prints (usually http://localhost:5173). A gamepad is recommend
     - **Trick Attack:** score style points inside a zone.
     - **Rooftop Gauntlet:** fight three waves of thugs.
   - Citizen requests: catch a kid's runaway balloon or rescue a cat stranded on a rooftop.
-- **Combat:** combos, web strikes, web shooter, perfect-dodge slow-motion, finishers, healing, and melee, gunner and brute enemies.
-- **Progression:** XP, levels with stat perks, medals, best combo, and autosave to localStorage.
+  - Rescues:
+    - A window washer's platform cable snaps: catch them mid-fall, or web them to the wall first.
+    - A car crash with a growing fire: web the flames down, then pry the door open to free the driver.
+- **Combat:**
+  - Combos, web strikes, the web shooter, web bombs, perfect-dodge slow motion, finishers and healing.
+  - Melee, gunner and brute enemies, plus a boss.
+  - Enemy health bars, floating damage numbers and hit markers.
+- **UI and UX:**
+  - Compass strip with objective and waypoint markers, and an objective tracker.
+  - Mission cards and a boss health bar.
+  - Title screen showing your continue progress, and loading tips.
+  - Settings: field of view, camera shake, speed blur, subtitles, minimal HUD, invert Y, sensitivity and music.
+- **Progression:** XP, levels, skill points, suits, medals and best combo, with autosave to localStorage.
 - **Audio:** everything is synthesized at runtime with WebAudio, including adaptive music.
 
 All characters, the city and the art are original.

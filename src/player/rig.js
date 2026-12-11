@@ -228,13 +228,18 @@ export const Poses = {
     };
   },
   heroIdle(t) {
-    // confident stance
-    const b = S(t * 1.8) * 0.025;
+    // confident stance: breathing, slow weight shift, scanning the city, an occasional wrist flex
+    const br = S(t * 1.6) * 0.022;
+    const sway = S(t * 0.45);
+    const look = S(t * 0.23) * 0.35 + S(t * 0.71) * 0.08;
+    const flex = Math.pow(Math.max(0, S(t * 0.9 + 1.3)), 6);
     return {
-      spine: [0.02 + b, 0, 0], chest: [-0.05, 0.1, 0], head: [-0.05, -0.15, 0],
-      shL: [0.1, 0, 0.25], shR: [0.0, 0, -0.18], elL: [-0.5, 0, 0], elR: [-0.35, 0, 0],
-      thL: [-0.1, 0, 0.12], thR: [0.05, 0, -0.12], knL: [0.15, 0, 0], knR: [0.1, 0, 0],
-      hipsY: -0.03,
+      spine: [0.02 + br, sway * 0.04, sway * 0.03], chest: [-0.05 - br * 0.6, 0.1 + sway * 0.05, 0], neck: [0, look * 0.4, 0],
+      head: [-0.05 + S(t * 0.37) * 0.04, -0.15 + look * 0.6, 0],
+      shL: [0.1, 0, 0.25 + br * 0.5], shR: [-flex * 0.25, 0, -0.18 - br * 0.5 - flex * 0.1], elL: [-0.5, 0, 0], elR: [-0.35 - flex * 0.6, 0, 0],
+      thL: [-0.1 - sway * 0.04, 0, 0.12 + sway * 0.03], thR: [0.05 + sway * 0.04, 0, -0.12 + sway * 0.03],
+      knL: [0.15 + Math.max(0, -sway) * 0.12, 0, 0], knR: [0.1 + Math.max(0, sway) * 0.12, 0, 0],
+      hipsY: -0.03 - Math.abs(sway) * 0.012,
     };
   },
   run(phase, amt = 1, sprint = 0) {

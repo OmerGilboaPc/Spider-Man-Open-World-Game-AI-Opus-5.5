@@ -18,6 +18,8 @@ const PAD = {
   heal: 13, // D-pad down
   left: 14,
   right: 15,
+  gadget: 15, // D-pad right
+  menu: 14, // D-pad left -> hero menu
 };
 
 const KEYS = {
@@ -39,6 +41,12 @@ const KEYS = {
   right: ['ArrowRight'],
   up: ['ArrowUp'],
   down: ['ArrowDown'],
+  gadget: ['KeyB'],
+  menu: ['KeyK', 'KeyI'],
+  tabL: ['KeyQ', 'BracketLeft'],
+  tabR: ['KeyE', 'BracketRight'],
+  confirm: ['Enter', 'Space'],
+  back: ['Escape', 'Backspace', 'KeyC'],
 };
 
 const ACTIONS = Object.keys(KEYS);
@@ -165,6 +173,11 @@ export class Input {
       }
       if (b[12]?.pressed) cur.up = true;
       if (b[13]?.pressed) cur.down = true;
+      // menu navigation aliases
+      if (b[4]?.pressed) cur.tabL = true;
+      if (b[5]?.pressed) cur.tabR = true;
+      if (b[0]?.pressed) cur.confirm = true;
+      if (b[1]?.pressed) cur.back = true;
       if (b[7]) swingValue = Math.max(swingValue, b[7].value);
       const dz = (x, y, d) => {
         const m = Math.hypot(x, y);
@@ -237,7 +250,7 @@ export class Input {
       const map = {
         jump: 'SPACE', dodge: 'C', attack: 'LMB', strike: 'RMB', launch: 'Q', webShoot: 'R', zip: 'E',
         swing: 'SHIFT', map: 'M', pause: 'ESC', finisherL: 'G', scan: 'V', photo: 'T', heal: 'H', move: 'WASD',
-        look: 'MOUSE', left: '←', right: '→', interact: 'F',
+        look: 'MOUSE', left: '←', right: '→', interact: 'F', gadget: 'B', menu: 'K', tabL: 'Q', tabR: 'E', confirm: 'ENTER', back: 'ESC',
       };
       return `<span class="key">${map[action] || action}</span>`;
     }
@@ -246,12 +259,14 @@ export class Input {
       webShoot: ['RB', 'g-sh'], zip: ['LT', 'g-sh'], swing: ['RT', 'g-sh'], map: ['VIEW', 'g-sh'], pause: ['MENU', 'g-sh'],
       finisherL: ['L3+R3', 'g-sh'], scan: ['R3', 'g-sh'], photo: ['D↑', 'g-sh'], heal: ['D↓', 'g-sh'], move: ['LS', 'g-sh'],
       look: ['RS', 'g-sh'], left: ['D←', 'g-sh'], right: ['D→', 'g-sh'], interact: ['Y', 'g-y'],
+      gadget: ['D→', 'g-sh'], menu: ['D←', 'g-sh'], tabL: ['LB', 'g-sh'], tabR: ['RB', 'g-sh'], confirm: ['A', 'g-a'], back: ['B', 'g-b'],
     };
     const ps = {
       jump: ['✕', 'p-x'], dodge: ['○', 'p-o'], attack: ['□', 'p-s'], strike: ['△', 'p-t'], launch: ['L1', 'g-sh'],
       webShoot: ['R1', 'g-sh'], zip: ['L2', 'g-sh'], swing: ['R2', 'g-sh'], map: ['TOUCHPAD', 'g-sh'], pause: ['OPTIONS', 'g-sh'],
       finisherL: ['L3+R3', 'g-sh'], scan: ['R3', 'g-sh'], photo: ['D↑', 'g-sh'], heal: ['D↓', 'g-sh'], move: ['L', 'g-sh'],
       look: ['R', 'g-sh'], left: ['D←', 'g-sh'], right: ['D→', 'g-sh'], interact: ['△', 'p-t'],
+      gadget: ['D→', 'g-sh'], menu: ['D←', 'g-sh'], tabL: ['L1', 'g-sh'], tabR: ['R1', 'g-sh'], confirm: ['✕', 'p-x'], back: ['○', 'p-o'],
     };
     const [t, c] = (d === 'ps' ? ps : xbox)[action] || [action, 'g-sh'];
     return `<span class="btn ${c}">${t}</span>`;

@@ -13,11 +13,13 @@
       <div class="logo"><span>SKYWEAVER</span><small>NEW HARBOR</small></div>
       <div class="bar"><i id="load-fill"></i></div>
       <div id="load-text">Building the city…</div>
+      <div id="load-tip"></div>
     </div>
 
     <div id="title" style="display: none">
       <div class="logo big"><span>SKYWEAVER</span><small>NEW HARBOR</small></div>
       <div class="tag">An open-world web-swinging adventure</div>
+      <div id="continue-info"></div>
       <div class="start" id="start-text">Press <b>A</b> on your controller or click to begin</div>
       <div class="hint">Best with a gamepad · Keyboard &amp; mouse supported</div>
     </div>
@@ -30,6 +32,7 @@
           <div id="focus"><i id="f0"></i><i id="f1"></i><i id="f2"></i></div>
           <div id="zips"></div>
         </div>
+        <div id="gadget"><div class="gicon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5M5 5l3.5 3.5M15.5 15.5L19 19M19 5l-3.5 3.5M8.5 15.5L5 19"/></svg><b id="gadget-n">2</b></div><div id="gadget-key"></div><div class="track"><i id="gadget-fill"></i></div></div>
       </div>
       <div id="objective"><div class="label">OBJECTIVE</div><div id="obj-text"></div><div id="obj-sub"></div></div>
       <div id="race" style="display: none"><div id="race-time"></div><div id="race-sub"></div></div>
@@ -46,7 +49,13 @@
       <div id="minimap-wrap"><canvas id="minimap" width="210" height="210"></canvas><div id="clock"></div></div>
       <div id="perch-marker"><i></i></div>
       <div id="offscreen"><i></i><span></span></div>
-      <div id="reticle"></div>
+      <div id="reticle"><i></i><i></i><i></i><i></i></div>
+      <div id="ebars"></div>
+      <div id="dmg-nums"></div>
+      <canvas id="compass" width="520" height="34"></canvas>
+      <div id="boss-bar"><div id="boss-name"></div><div class="track"><i id="boss-lag"></i><i id="boss-fill"></i></div><div id="boss-sub"></div></div>
+      <div id="subtitle"></div>
+      <div id="mission-card"></div>
       <div id="polaroid"></div>
     </div>
 
@@ -64,8 +73,19 @@
       <div id="map-help"></div>
       <div class="legend">
         <span><i class="lg tower"></i>Comm Tower</span><span><i class="lg cache"></i>Signal Cache</span><span><i class="lg race"></i>Sky Race</span
-        ><span><i class="lg landmark"></i>Landmark</span><span><i class="lg crime"></i>Crime</span><span><i class="lg waypoint"></i>Waypoint</span>
+        ><span><i class="lg landmark"></i>Landmark</span><span><i class="lg crime"></i>Crime</span><span><i class="lg mission"></i>Story Mission</span
+        ><span><i class="lg mini"></i>Challenge</span><span><i class="lg request"></i>Citizen Request</span><span><i class="lg waypoint"></i>Waypoint</span>
       </div>
+    </div>
+
+    <div id="hero-menu">
+      <div class="hm-panel">
+        <div class="hm-head"><div class="hm-title">HERO</div><div id="hm-points"></div></div>
+        <div id="hm-tabs"></div>
+        <div id="hm-body"></div>
+      </div>
+      <div id="hm-detail"></div>
+      <div id="hm-help"></div>
     </div>
 
     <div id="pause">

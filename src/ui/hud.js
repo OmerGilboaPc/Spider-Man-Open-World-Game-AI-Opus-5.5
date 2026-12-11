@@ -2,6 +2,8 @@ import * as THREE from 'three/webgpu';
 import { DISTRICTS, HALF, ISLAND, GRID, PITCH, STREET, blockRect, isPark, districtAt } from '../world/city.js';
 import { clamp, formatTime } from '../core/utils.js';
 import { xpForLevel } from '../activities/activities.js';
+import { MINI_KINDS } from '../activities/minigames.js';
+import { SKILLS, SKILL_TREES, SUITS, applySuitLook } from '../progression/progression.js';
 
 const MAP_EXT = 2000; // map covers -MAP_EXT..MAP_EXT metres
 const MAP_PX = 2000;
@@ -24,8 +26,17 @@ export class HUD {
       offscreen: $('offscreen'), reticle: $('reticle'), zips: $('zips'),
       combo: $('combo'), comboRank: $('combo-rank'), comboPts: $('combo-pts'), comboMult: $('combo-mult'), comboFill: $('combo-fill'),
       comboLast: $('combo-last'), flow: $('flow-meter'),
+      gadget: $('gadget'), gadgetN: $('gadget-n'), gadgetFill: $('gadget-fill'), gadgetKey: $('gadget-key'),
     };
     this.flowT = 0;
+    this.minimal = false;
+    this.subsOn = true;
+    // pools for enemy health bars and floating damage numbers
+    this.ebarRoot = $('ebars');
+    this.ebars = [];
+    this.dmgNums = [];
+    this.compass = $('compass');
+    this.cctx = this.compass.getContext('2d');
     this.minimap = $('minimap');
     this.mctx = this.minimap.getContext('2d');
     this.mapCanvas = $('map-canvas');
@@ -125,6 +136,12 @@ export class HUD {
     this.el.level.textContent = s.level;
     const xpF = s.xp / xpForLevel(s.level);
     this.el.xpRing.style.setProperty('--p', xpF);
+    // web bomb gadget
+    this.el.gadgetN.textContent = player.bombs;
+    this.el.gadget.classList.toggle('empty', player.bombs <= 0);
+    this.el.gadgetFill.style.width = `${player.bombs >= player.stats.bombMax ? 100 : (player.bombT / player.stats.bombReload) * 100}%`;
+    const gk = input.glyph('gadget');
+    if (gk !== this._gk) this.el.gadgetKey.innerHTML = this._gk = gk;
     this.el.zips.innerHTML = Array.from({ length: player.stats.zipCharges }, (_, i) => `<i class="${i < player.zipCharges ? 'on' : ''}"></i>`).join('');
 
     // objective
@@ -165,9 +182,10 @@ export class HUD {
       let x = v.x, y = v.y;
       if (behind) { x = -x; y = -y; }
       const on = !behind && Math.abs(x) < 0.95 && Math.abs(y) < 0.9;
+      const tdist = target.distanceTo(player.pos);
       const m = Math.max(Math.abs(x) / 0.92, Math.abs(y) / 0.85, on ? 0 : 1);
       if (!on) { x /= m; y /= m; }
-      this.el.offscreen.style.display = 'block';
+      this.el.offscreen.style.display = on && tdist < 18 ? 'none' : 'block';
       this.el.offscreen.classList.toggle('on', on);
       this.el.offscreen.style.transform = `translate(${(x * 0.5 + 0.5) * innerWidth}px, ${(-y * 0.5 + 0.5) * innerHeight}px) translate(-50%,-50%)`;
       this.el.offscreen.querySelector('span').textContent = `${Math.round(target.distanceTo(player.pos))}m`;
@@ -207,6 +225,191 @@ export class HUD {
     if (this.polaroidT > 0 && (this.polaroidT -= dt) <= 0) this.el.polaroid.classList.remove('show');
 
     this._drawMinimap();
+    this._drawCompass(obj);
+    this._updateEnemyBars();
+    this._updateDamageNumbers(dt);
+    if (this.hitT > 0 && (this.hitT -= dt) <= 0) this.el.reticle.classList.remove('hit');
+    if (this.cardT > 0 && (this.cardT -= dt) <= 0) $('mission-card').classList.remove('show');
+  }
+
+  // ------------------------------------------------------------- combat feedback
+  _project(v) {
+    const p = v.clone().project(this.game.camera);
+    if (p.z > 1 || p.z < -1) return null;
+    return [(p.x * 0.5 + 0.5) * innerWidth, (-p.y * 0.5 + 0.5) * innerHeight];
+  }
+  _updateEnemyBars() {
+    const game = this.game;
+    const cam = game.camera.position;
+    const list = game.combat.enemies.filter((e) => e.alive && !e.boss && e.pos.distanceToSquared(cam) < 45 * 45 && (e.hp < e.maxHp || e.webbedT > 0 || e.state === 'windup' || game.player.inCombat)).slice(0, 14);
+    while (this.ebars.length < list.length) {
+      const d = document.createElement('div');
+      d.className = 'ebar';
+      d.innerHTML = '<i class="lag"></i><i class="fill"></i><b></b>';
+      this.ebarRoot.appendChild(d);
+      this.ebars.push({ el: d, fill: d.children[1], lag: d.children[0], tag: d.children[2], lagF: 1 });
+    }
+    const v = new THREE.Vector3();
+    this.ebars.forEach((b, i) => {
+      const e = list[i];
+      if (!e) {
+        b.el.style.display = 'none';
+        b.e = null;
+        return;
+      }
+      if (b.e !== e) {
+        b.e = e;
+        b.lagF = e.hp / e.maxHp;
+      }
+      v.copy(e.pos).setY(e.pos.y + 2.25 * e.scale);
+      const sp = this._project(v);
+      if (!sp) {
+        b.el.style.display = 'none';
+        return;
+      }
+      const f = clamp(e.hp / e.maxHp, 0, 1);
+      b.lagF = Math.max(f, b.lagF - 0.012);
+      b.el.style.display = 'block';
+      b.el.style.transform = `translate(${sp[0]}px, ${sp[1]}px) translate(-50%, -50%)`;
+      b.fill.style.width = `${f * 100}%`;
+      b.lag.style.width = `${b.lagF * 100}%`;
+      const cls = `ebar${e.type === 'brute' ? ' brute' : ''}${e.webbedT > 0 ? ' webbed' : ''}${e.state === 'windup' ? ' warn' : ''}`;
+      if (b.el.className !== cls) b.el.className = cls;
+      const tag = e.webbedT > 0 ? 'WEBBED' : e.type === 'brute' ? 'BRUTE' : e.type === 'gun' ? 'GUNNER' : '';
+      if (b.tag.textContent !== tag) b.tag.textContent = tag;
+    });
+  }
+  damageNumber(e, dmg, kind) {
+    if (this.minimal) return;
+    const pos = e.chestPos(new THREE.Vector3());
+    pos.y += 0.9 * e.scale;
+    pos.x += (Math.random() - 0.5) * 0.6;
+    const d = document.createElement('div');
+    const big = kind !== 'hit';
+    d.className = `dmg${big ? ' big' : ''}${kind === 'finisher' ? ' fin' : ''}`;
+    d.textContent = Math.round(dmg);
+    $('dmg-nums').appendChild(d);
+    this.dmgNums.push({ el: d, pos, t: 0 });
+    if (this.dmgNums.length > 24) this.dmgNums.shift().el.remove();
+    this.el.reticle.classList.add('hit');
+    this.hitT = 0.12;
+  }
+  _updateDamageNumbers(dt) {
+    for (let i = this.dmgNums.length - 1; i >= 0; i--) {
+      const n = this.dmgNums[i];
+      n.t += dt;
+      n.pos.y += dt * 1.6;
+      const sp = this._project(n.pos);
+      if (n.t > 0.9 || !sp) {
+        n.el.remove();
+        this.dmgNums.splice(i, 1);
+        continue;
+      }
+      const s = n.t < 0.1 ? 1.4 - n.t * 4 : 1;
+      n.el.style.transform = `translate(${sp[0]}px, ${sp[1]}px) translate(-50%, -50%) scale(${s})`;
+      n.el.style.opacity = n.t > 0.6 ? 1 - (n.t - 0.6) / 0.3 : 1;
+    }
+  }
+  bossBar(b) {
+    const el = $('boss-bar');
+    if (!b) {
+      el.classList.remove('show');
+      return;
+    }
+    el.classList.add('show');
+    if (!this._bossLag || b.f > this._bossLag) this._bossLag = b.f;
+    this._bossLag = Math.max(b.f, this._bossLag - 0.004);
+    $('boss-name').textContent = b.name;
+    $('boss-sub').textContent = b.sub || '';
+    $('boss-fill').style.width = `${b.f * 100}%`;
+    $('boss-lag').style.width = `${this._bossLag * 100}%`;
+    el.classList.toggle('shield', !!b.shield);
+  }
+  subtitle(name, text, color) {
+    const el = $('subtitle');
+    if (!name || !this.subsOn) {
+      el.classList.remove('show');
+      return;
+    }
+    el.innerHTML = `<b style="color:${color}">${name}</b><span>${text}</span>`;
+    el.classList.remove('show');
+    void el.offsetWidth;
+    el.classList.add('show');
+  }
+  missionCard(title, sub, blurb) {
+    const el = $('mission-card');
+    el.innerHTML = `<small>${sub}</small><b>${title}</b><span>${blurb}</span>`;
+    el.classList.remove('show');
+    void el.offsetWidth;
+    el.classList.add('show');
+    this.cardT = 4.5;
+  }
+  _drawCompass(obj) {
+    const c = this.compass;
+    const g = this.cctx;
+    const W = c.width, H = c.height;
+    g.clearRect(0, 0, W, H);
+    const yaw = this.game.cam.yaw; // camera heading (0 = +Z)
+    const fwd = this.game.cam.forward(new THREE.Vector3());
+    const heading = Math.atan2(fwd.x, -fwd.z); // 0 = north (-Z), clockwise
+    const span = Math.PI * 0.9;
+    const toX = (ang) => {
+      let d = ang - heading;
+      d = Math.atan2(Math.sin(d), Math.cos(d));
+      return Math.abs(d) > span / 2 ? null : W / 2 + (d / span) * W;
+    };
+    const grad = g.createLinearGradient(0, 0, W, 0);
+    grad.addColorStop(0, 'rgba(255,255,255,0)');
+    grad.addColorStop(0.15, 'rgba(255,255,255,0.55)');
+    grad.addColorStop(0.85, 'rgba(255,255,255,0.55)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grad;
+    g.strokeStyle = grad;
+    g.font = '600 12px "Segoe UI", sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    const labels = { 0: 'N', 45: 'NE', 90: 'E', 135: 'SE', 180: 'S', 225: 'SW', 270: 'W', 315: 'NW' };
+    for (let a = 0; a < 360; a += 15) {
+      const x = toX((a * Math.PI) / 180);
+      if (x === null) continue;
+      const lab = labels[a];
+      const alpha = 1 - Math.abs(x - W / 2) / (W / 2);
+      g.globalAlpha = alpha;
+      if (lab) {
+        g.fillStyle = lab === 'N' ? '#ff8a6a' : '#fff';
+        g.fillText(lab, x, H / 2 - 2);
+      } else {
+        g.fillStyle = '#fff';
+        g.fillRect(x - 0.5, H / 2 - 3, 1, 6);
+      }
+    }
+    // objective marker
+    const p = this.game.player.pos;
+    const marks = [];
+    if (obj?.target) marks.push({ v: obj.target, col: obj.story ? '#ffc23a' : '#ff5a4a' });
+    const wp = this.game.activities.waypoint;
+    if (wp) marks.push({ v: wp, col: '#5ab8ff' });
+    for (const m of marks) {
+      const ang = Math.atan2(m.v.x - p.x, -(m.v.z - p.z));
+      let x = toX(ang);
+      const clampd = x === null;
+      if (clampd) {
+        let d = ang - heading;
+        d = Math.atan2(Math.sin(d), Math.cos(d));
+        x = d > 0 ? W - 8 : 8;
+      }
+      g.globalAlpha = 1;
+      g.fillStyle = m.col;
+      g.beginPath();
+      g.moveTo(x, H - 2);
+      g.lineTo(x - 5, H - 9);
+      g.lineTo(x, H - 16);
+      g.lineTo(x + 5, H - 9);
+      g.closePath();
+      g.fill();
+    }
+    g.globalAlpha = 1;
+    void yaw;
   }
 
   fmt(text) {
@@ -290,6 +493,20 @@ export class HUD {
         g.fillText('!', 0, s * 0.05);
         break;
       }
+      case 'mission': {
+        const pulse = 1 + Math.sin(performance.now() / 260) * 0.12;
+        g.rotate(Math.PI / 4);
+        g.fillStyle = 'rgba(20,14,0,0.9)';
+        g.fillRect(-s * 0.85 * pulse, -s * 0.85 * pulse, s * 1.7 * pulse, s * 1.7 * pulse);
+        g.strokeStyle = '#ffc23a';
+        g.lineWidth = 2;
+        g.strokeRect(-s * 0.85 * pulse, -s * 0.85 * pulse, s * 1.7 * pulse, s * 1.7 * pulse);
+        g.rotate(-Math.PI / 4);
+        g.fillStyle = '#ffc23a';
+        g.font = `bold ${Math.round(s * 1.1)}px sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
+        g.fillText('M', 0, s * 0.05);
+        break;
+      }
       case 'waypoint':
         g.fillStyle = '#5ab8ff';
         g.beginPath(); g.moveTo(0, s); g.lineTo(s * 0.7, -s * 0.3); g.arc(0, -s * 0.4, s * 0.7, 0, Math.PI, true); g.closePath(); g.fill();
@@ -332,7 +549,7 @@ export class HUD {
     for (const ic of icons) {
       let [x, y] = toScreen(ic.x, ic.z);
       const d = Math.hypot(x, y);
-      const important = ic.type === 'crime' || ic.type === 'request' || ic.type === 'waypoint' || (ic.type === 'tower' && !ic.active);
+      const important = ic.type === 'crime' || ic.type === 'request' || ic.type === 'mission' || ic.type === 'waypoint' || (ic.type === 'tower' && !ic.active);
       if (d > R) {
         if (!important) continue;
         x *= R / d;
@@ -471,6 +688,228 @@ export class HUD {
     $('map-help').innerHTML = `${inp.glyph('move')} Move ${inp.glyph('jump')} Set/Clear Waypoint ${inp.glyph('launch')}/${inp.glyph('webShoot')} Zoom ${inp.glyph('dodge')} Close`;
   }
 
+  // ------------------------------------------------------------- hero menu
+  openHero(open, tab) {
+    this.heroOpen = open;
+    const el = $('hero-menu');
+    el.classList.toggle('show', open);
+    this.root.classList.toggle('dim', open);
+    if (open) {
+      this.heroTab = tab || this.heroTab || 'skills';
+      this.heroCur ||= { skills: { c: 0, r: 0 }, suits: { i: 0 }, journal: { i: 0 } };
+      const si = SUITS.findIndex((x) => x.id === this.game.progression.suit.id);
+      this.heroCur.suits.i = Math.max(0, si);
+      this.heroSpin = 0;
+      this._renderHero();
+    } else {
+      // drop any suit preview
+      this.game.progression.applySuit();
+    }
+  }
+  _heroNav(input) {
+    let dx = 0, dy = 0;
+    if (input.pressed('left') || (input.device === 'keyboard' && input.keys.has('KeyA') && !this._navLatchX)) dx = -1;
+    if (input.pressed('right') || (input.device === 'keyboard' && input.keys.has('KeyD') && !this._navLatchX)) dx = 1;
+    if (input.pressed('up') || (input.device === 'keyboard' && input.keys.has('KeyW') && !this._navLatchY)) dy = -1;
+    if (input.pressed('down') || (input.device === 'keyboard' && input.keys.has('KeyS') && !this._navLatchY)) dy = 1;
+    if (input.device !== 'keyboard') {
+      const mx = input.move.x, my = input.move.y;
+      if (!this._navLatchX && Math.abs(mx) > 0.6) dx = Math.sign(mx);
+      if (!this._navLatchY && Math.abs(my) > 0.6) dy = -Math.sign(my);
+      this._navLatchX = Math.abs(mx) > 0.3;
+      this._navLatchY = Math.abs(my) > 0.3;
+    } else {
+      this._navLatchX = input.keys.has('KeyA') || input.keys.has('KeyD');
+      this._navLatchY = input.keys.has('KeyW') || input.keys.has('KeyS');
+    }
+    return [dx, dy];
+  }
+  updateHero(dt, input) {
+    const g = this.game;
+    if (input.pressed('back') || (input.pressed('menu') && input.device === 'keyboard')) {
+      g.openHero(false);
+      return;
+    }
+    const tabs = ['skills', 'suits', 'journal'];
+    let ti = tabs.indexOf(this.heroTab);
+    if (input.pressed('tabL') || input.pressed('tabR')) {
+      ti = (ti + (input.pressed('tabR') ? 1 : -1) + tabs.length) % tabs.length;
+      this.heroTab = tabs[ti];
+      g.audio.ui();
+      g.progression.applySuit();
+      this._renderHero();
+      return;
+    }
+    this.heroSpin = (this.heroSpin || 0) + (input.look.x || 0) * (input.lookIsMouse ? 1 : dt) * 0.6;
+    const [dx, dy] = this._heroNav(input);
+    const cur = this.heroCur[this.heroTab];
+    let moved = false;
+    if (this.heroTab === 'skills') {
+      if (dx) (cur.c = clamp(cur.c + dx, 0, SKILL_TREES.length - 1)), (moved = true);
+      if (dy) (cur.r = clamp(cur.r + dy, 0, 4)), (moved = true);
+      if (input.pressed('confirm')) this._buySkill();
+    } else if (this.heroTab === 'suits') {
+      const n = SUITS.length;
+      if (dx) (cur.i = (cur.i + dx + n) % n), (moved = true);
+      if (dy) (cur.i = (cur.i + dy * 3 + n * 3) % n), (moved = true);
+      if (input.pressed('confirm')) this._equipSuit();
+    } else if (this.heroTab === 'journal') {
+      const n = this._journalLen || 1;
+      if (dy) (cur.i = (cur.i + dy + n) % n), (moved = true);
+      if (input.pressed('confirm')) this._journalAct();
+    }
+    if (moved) {
+      g.audio.ui();
+      this._renderHero();
+    }
+  }
+  _buySkill() {
+    const g = this.game;
+    const cur = this.heroCur.skills;
+    const sk = SKILLS.find((x) => x.tree === SKILL_TREES[cur.c].id && x.tier === cur.r);
+    if (!sk) return;
+    const st = g.progression.skillState(sk);
+    if (st === 'available' && g.progression.buy(sk.id)) {
+      g.audio.levelUp();
+      g.input.rumble(0.3, 0.6, 160);
+      this._renderHero(sk.id);
+    } else {
+      g.audio.hurt?.();
+      const el = $('hm-detail');
+      el.classList.remove('deny');
+      void el.offsetWidth;
+      el.classList.add('deny');
+    }
+  }
+  _equipSuit() {
+    const g = this.game;
+    const suit = SUITS[this.heroCur.suits.i];
+    if (g.progression.equip(suit.id)) {
+      g.audio.collect();
+      g.input.rumble(0.3, 0.5, 120);
+      g.fx.burst(g.player.pos.clone().setY(g.player.pos.y + 1.1), 40, { speed: 3, up: 2, color: [0.6, 1, 0.95], size: 0.35, life: 0.7, drag: 2 });
+    } else g.audio.hurt?.();
+    this._renderHero();
+  }
+  _journalAct() {
+    const item = this._journalItems?.[this.heroCur.journal.i];
+    if (item?.waypoint) {
+      this.game.activities.setWaypoint(item.waypoint.x, item.waypoint.z);
+      this.game.audio.ui();
+      this.toast('Waypoint set');
+    }
+  }
+  _renderHero(justBought) {
+    const g = this.game;
+    const pr = g.progression;
+    const inp = g.input;
+    const tabs = [['skills', 'SKILLS'], ['suits', 'SUITS'], ['journal', 'JOURNAL']];
+    $('hm-tabs').innerHTML = `${inp.glyph('tabL')}` + tabs.map(([id, t]) => `<span class="tab ${id === this.heroTab ? 'sel' : ''}" data-tab="${id}">${t}</span>`).join('') + `${inp.glyph('tabR')}`;
+    $('hm-tabs').querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => {
+      this.heroTab = t.dataset.tab;
+      g.progression.applySuit();
+      this._renderHero();
+    }));
+    $('hm-points').innerHTML = `<b>${pr.points}</b> SKILL POINT${pr.points === 1 ? '' : 'S'}<small>Level ${g.activities.save.level} · ${pr.pointsSpent} spent</small>`;
+    const body = $('hm-body'), det = $('hm-detail');
+    det.classList.remove('deny');
+    if (this.heroTab === 'skills') {
+      const cur = this.heroCur.skills;
+      body.className = 'skills';
+      body.innerHTML = SKILL_TREES.map((tr, c) => {
+        const nodes = SKILLS.filter((x) => x.tree === tr.id).sort((a, b) => a.tier - b.tier);
+        return `<div class="tree" style="--c:${tr.color}"><h3>${tr.name.toUpperCase()}</h3>${nodes
+          .map((sk) => {
+            const st = pr.skillState(sk);
+            const sel = cur.c === c && cur.r === sk.tier;
+            return `<div class="node ${st}${sel ? ' sel' : ''}${justBought === sk.id ? ' bought' : ''}" data-c="${c}" data-r="${sk.tier}"><i></i><span>${sk.name}</span><em>${st === 'owned' ? '✓' : sk.cost}</em></div>`;
+          })
+          .join('<b class="link"></b>')}</div>`;
+      }).join('');
+      body.querySelectorAll('.node').forEach((n) => n.addEventListener('click', () => {
+        const c = +n.dataset.c, r = +n.dataset.r;
+        if (cur.c === c && cur.r === r) this._buySkill();
+        else {
+          cur.c = c;
+          cur.r = r;
+          g.audio.ui();
+          this._renderHero();
+        }
+      }));
+      const sk = SKILLS.find((x) => x.tree === SKILL_TREES[cur.c].id && x.tier === cur.r);
+      const st = pr.skillState(sk);
+      const stText = { owned: '<b class="ok">UNLOCKED</b>', available: `${inp.glyph('confirm')} Unlock · ${sk.cost} point${sk.cost > 1 ? 's' : ''}`, locked: 'Unlock the skill above first', poor: `Needs ${sk.cost} point${sk.cost > 1 ? 's' : ''} · earn more by levelling up and finishing story missions` }[st];
+      det.innerHTML = `<h4>${sk.name}</h4><p>${sk.desc}</p><div class="st">${stText}</div>`;
+    } else if (this.heroTab === 'suits') {
+      const cur = this.heroCur.suits;
+      body.className = 'suits';
+      const hex = (c3) => `rgb(${c3.map((v) => Math.round(Math.min(1, Math.pow(v, 1 / 2.2)) * 255)).join(',')})`;
+      body.innerHTML = SUITS.map((su, i) => {
+        const prog = pr.suitProgress(su);
+        const eq = pr.suit.id === su.id;
+        const sw = `background: linear-gradient(135deg, ${hex(su.base2)} 0%, ${hex(su.lattice)} 45%, ${hex(su.accent)} 46%, ${hex(su.accent)} 62%, ${hex(su.base)} 63%); box-shadow: inset 0 0 0 1px rgba(255,255,255,.15), 0 0 16px #${su.glowHex.toString(16).padStart(6, '0')}55`;
+        return `<div class="suit ${prog.done ? '' : 'locked'}${i === cur.i ? ' sel' : ''}${eq ? ' eq' : ''}" data-i="${i}"><div class="sw" style="${sw}"><i style="background:#${su.glowHex.toString(16).padStart(6, '0')}"></i></div><span>${su.name}</span>${
+          prog.done ? `<em>${eq ? 'EQUIPPED' : su.perk}</em>` : `<em>🔒 ${prog.n}/${prog.of}</em><div class="bar"><i style="width:${(prog.n / prog.of) * 100}%"></i></div>`
+        }</div>`;
+      }).join('');
+      body.querySelectorAll('.suit').forEach((n) => n.addEventListener('click', () => {
+        const i = +n.dataset.i;
+        if (cur.i === i) this._equipSuit();
+        else {
+          cur.i = i;
+          g.audio.ui();
+          this._renderHero();
+        }
+      }));
+      const su = SUITS[cur.i];
+      const prog = pr.suitProgress(su);
+      applySuitLook(g.player.rig, su); // preview on the hero
+      det.innerHTML = `<h4>${su.name}</h4><p>${su.desc}</p><div class="perk">SUIT PERK · ${su.perk}</div><div class="st">${
+        pr.suit.id === su.id ? '<b class="ok">EQUIPPED</b>' : prog.done ? `${inp.glyph('confirm')} Equip` : `Locked · ${su.unlock.text} (${prog.n}/${prog.of})`
+      }</div>`;
+    } else {
+      body.className = 'journal';
+      const items = (this._journalItems = this._buildJournal());
+      this._journalLen = items.length;
+      const cur = this.heroCur.journal;
+      cur.i = clamp(cur.i, 0, items.length - 1);
+      body.innerHTML = items.map((it, i) => (it.header ? `<h3>${it.header}</h3>` : `<div class="jrow ${it.cls || ''}${i === cur.i ? ' sel' : ''}" data-i="${i}"><span>${it.label}</span><em>${it.right || ''}</em></div>`)).join('');
+      body.querySelectorAll('.jrow').forEach((n) => n.addEventListener('click', () => {
+        cur.i = +n.dataset.i;
+        this._journalAct();
+        this._renderHero();
+      }));
+      const it = items[cur.i];
+      det.innerHTML = it && !it.header ? `<h4>${it.label}</h4><p>${it.desc || ''}</p><div class="st">${it.waypoint ? `${inp.glyph('confirm')} Set waypoint` : ''}</div>` : '';
+      body.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
+    }
+    $('hm-help').innerHTML = `${inp.glyph('move')} Select ${inp.glyph('confirm')} ${this.heroTab === 'skills' ? 'Unlock' : this.heroTab === 'suits' ? 'Equip' : 'Waypoint'} ${inp.glyph('look')} Rotate ${inp.glyph('back')} Close`;
+  }
+  _buildJournal() {
+    const g = this.game;
+    const items = [];
+    const story = g.story?.journal?.() || [];
+    if (story.length) {
+      items.push({ header: 'STORY · THE STATIC' });
+      for (const m of story) items.push(m);
+    }
+    items.push({ header: 'CHALLENGES' });
+    for (const sp of g.minigames.spots) {
+      const rec = g.activities.save.mini?.[sp.id];
+      items.push({ label: sp.name, right: rec?.medal ? `<span class="medal ${rec.medal}">${rec.medal}</span>` : '—', desc: MINI_KINDS[sp.kind].blurb, waypoint: sp.pos, cls: rec ? 'done' : '' });
+    }
+    const st = g.activities.stats();
+    items.push({ header: 'CITY PROGRESS' });
+    items.push({ label: 'Comm Towers', right: `${st.towers}/${st.towersTotal}`, desc: 'Activate towers to reveal districts and unlock fast travel.' });
+    items.push({ label: 'Signal Caches', right: `${st.caches}/${st.cachesTotal}`, desc: 'Hidden data caches across the city.' });
+    items.push({ label: 'Landmarks Photographed', right: `${st.photos}/${st.photosTotal}`, desc: 'Take photos of New Harbor’s landmarks.' });
+    items.push({ label: 'Sky Races', right: `${st.races}/${st.racesTotal}`, desc: 'Checkpoint races through the skyline.' });
+    items.push({ label: 'Crimes Stopped', right: `${st.crimes}`, desc: 'Respond to police scanner alerts.' });
+    items.push({ label: 'Citizens Helped', right: `${st.helped}`, desc: 'Answer requests and rescues.' });
+    items.push({ label: 'Best Style Combo', right: st.bestCombo.toLocaleString(), desc: 'Chain moves without touching the ground.' });
+    return items;
+  }
+
   // ------------------------------------------------------------- pause
   openPause(open) {
     this.pauseOpen = open;
@@ -481,6 +920,7 @@ export class HUD {
     const g = this.game;
     return [
       { label: 'Resume', act: () => g.togglePause(false) },
+      { label: `Hero: Skills, Suits & Journal${g.progression.points > 0 ? ` <b class="pts">${g.progression.points}</b>` : ''}`, act: () => g.openHero(true) },
       { label: `Time of Day: ${g.env.timeString()}`, act: () => g.cycleTime() },
       { label: `Day/Night Cycle: ${g.env.paused ? 'Frozen' : 'Running'}`, act: () => (g.env.paused = !g.env.paused) },
       { label: `Weather: ${g.weather.kind[0].toUpperCase() + g.weather.kind.slice(1)}${g.weather.auto ? ' (dynamic)' : ''}`, act: () => { g.weather.cycle(); g.weather.auto = g.weather.kind === 'clear'; } },
@@ -488,6 +928,12 @@ export class HUD {
       { label: `Invert Camera Y: ${g.input.invertY ? 'On' : 'Off'}`, act: () => (g.input.invertY = !g.input.invertY) },
       { label: `Camera Sensitivity: ${g.input.sensitivity.toFixed(1)}`, act: () => (g.input.sensitivity = g.input.sensitivity >= 2 ? 0.5 : +(g.input.sensitivity + 0.25).toFixed(2)) },
       { label: `Graphics: ${g.quality} (${g.backend})`, act: () => g.cycleQuality() },
+      { label: `Field of View: ${g.settings.fov}°`, act: () => { g.settings.fov = g.settings.fov >= 84 ? 60 : g.settings.fov + 4; g._applyExtra(); } },
+      { label: `Camera Shake: ${g.settings.shake === 1 ? 'Full' : g.settings.shake > 0 ? 'Reduced' : 'Off'}`, act: () => { g.settings.shake = g.settings.shake === 1 ? 0.5 : g.settings.shake > 0 ? 0 : 1; g._applyExtra(); } },
+      { label: `Speed Blur: ${g.settings.blur ? 'On' : 'Off'}`, act: () => { g.settings.blur = g.settings.blur ? 0 : 1; } },
+      { label: `Subtitles: ${g.settings.subs ? 'On' : 'Off'}`, act: () => { g.settings.subs = !g.settings.subs; g._applyExtra(); } },
+      { label: `HUD: ${g.settings.minimal ? 'Minimal' : 'Full'}`, act: () => { g.settings.minimal = !g.settings.minimal; g._applyExtra(); } },
+      ...(g.story.active ? [{ label: `Abandon Mission: ${g.story.mission.def.title}`, act: () => { g.story.abandon(); g.togglePause(false); } }] : []),
       { label: 'Reset Progress', act: () => confirm('Erase all progress?') && g.activities.resetProgress() },
     ];
   }
@@ -503,7 +949,7 @@ export class HUD {
     );
     $('controls-list').innerHTML = this.controlsHTML();
     const st = this.game.activities.stats();
-    $('pause-stats').innerHTML = `Level ${this.game.activities.save.level} · ${st.crimes} crimes stopped · ${st.caches}/${st.cachesTotal} caches · ${st.towers}/${st.towersTotal} towers · ${st.minis}/${st.minisTotal} challenges · ${st.helped} citizens helped`;
+    $('pause-stats').innerHTML = `Level ${this.game.activities.save.level} · Story ${this.game.story.save.done.length}/5 · ${st.crimes} crimes stopped · ${st.caches}/${st.cachesTotal} caches · ${st.towers}/${st.towersTotal} towers · ${st.minis}/${st.minisTotal} challenges · ${st.helped} citizens helped`;
   }
   updatePause(input) {
     const n = this.pauseItems().length;
@@ -534,7 +980,8 @@ export class HUD {
       ['jump', 'Jump · swing-jump · launch from perch · wall-jump · hold while falling: web wings glide'], ['zip', 'Web zip (air)'],
       ['launch', 'Point launch to highlighted perch · hold with no perch: charge a slingshot'],
       ['dodge', 'Dodge (combat) · Dive (air)'], ['attack', 'Attack combo · air trick'], ['strike', 'Web strike · interact'],
-      ['webShoot', 'Web shooter (3 hits webs enemies up)'], ['finisherL', 'Finisher (1 focus bar)'], ['heal', 'Heal (1 focus bar)'],
+      ['webShoot', 'Web shooter (3 hits webs enemies up)'], ['gadget', 'Web bomb: webs up every enemy in the blast'], ['finisherL', 'Finisher (1 focus bar)'], ['heal', 'Heal (1 focus bar)'],
+      ['menu', 'Hero menu: skills, suits, journal'],
       ['photo', 'Photo (landmarks)'], ['scan', 'Recenter camera'], ['map', 'Map'], ['pause', 'Pause'],
     ];
     return rows.map(([a, t]) => `<div>${i.glyph(a)}<span>${t}</span></div>`).join('');

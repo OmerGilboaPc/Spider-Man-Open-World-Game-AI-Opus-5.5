@@ -69,8 +69,10 @@ export class Activities {
   }
 
   // --------------------------------------------------------------- XP
-  addXP(n, reason) {
+  addXP(n, reason, help = false) {
     const s = this.save;
+    const st = this.game.player?.stats;
+    if (st) n = Math.round(n * st.xpMul * (help ? st.helpXP : 1));
     s.xp += n;
     this.game.hud.xpPopup(n, reason);
     while (s.xp >= xpForLevel(s.level)) {
@@ -462,7 +464,7 @@ export class Activities {
         const xp = { brawl: 120, robbery: 200, rooftop: 180, chase: 220 }[c.type.id];
         game.hud.banner('CRIME STOPPED', c.type.name, 'success');
         game.audio.success();
-        this.addXP(xp, c.type.name);
+        this.addXP(xp, c.type.name, true);
         game.peds.react(p, 40, 'cheer');
         game.audio.cheer();
         setTimeout(() => this._endCrime(true), 5000);
@@ -599,6 +601,8 @@ export class Activities {
     if (this.race) return null;
     const mini = this.game.minigames?.active ? this.game.minigames.objective() : null;
     if (mini) return mini;
+    const story = this.game.story?.objective();
+    if (story) return story;
     if (this.crime && !this.crime.done) {
       const c = this.crime;
       if (c.type.id === 'chase' && !c.stopped) return { text: `Catch the getaway car — web it with {strike} or {webShoot} (${c.webs}/3)`, sub: `${Math.round(c.pos.distanceTo(g.player.pos))} m`, target: c.pos };
@@ -607,6 +611,8 @@ export class Activities {
     }
     const req = this.game.minigames?.objective();
     if (req) return req;
+    const storyIdle = this.game.story?.idleObjective();
+    if (storyIdle) return storyIdle;
     const nextTower = this.towers.find((t) => !t.active);
     if (nextTower) {
       const d = Math.round(nextTower.pos.distanceTo(g.player.pos));
@@ -643,6 +649,7 @@ export class Activities {
     if (this.crime && !this.crime.done) icons.push({ x: this.crime.pos.x, z: this.crime.pos.z, type: 'crime', label: this.crime.type.name });
     if (this.waypoint) icons.push({ x: this.waypoint.x, z: this.waypoint.z, type: 'waypoint' });
     this.game.minigames?.mapIcons(icons);
+    this.game.story?.mapIcons(icons);
     return icons;
   }
 

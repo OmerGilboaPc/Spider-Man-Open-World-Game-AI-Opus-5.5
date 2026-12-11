@@ -243,7 +243,21 @@ const sdSeg = (p, a, b) => {
 };
 const aaLine = (d, w) => smoothstep(w, w.add(fwidth(d).mul(1.5)), d).oneMinus();
 
+/** Hero suit palette (one hero on screen, so the uniforms are module-wide). Set by applySuit(). */
+export const suitUniforms = {
+  uBase: uniform(new THREE.Color(0.02, 0.028, 0.06)),
+  uBase2: uniform(new THREE.Color(0.03, 0.038, 0.075)),
+  uLattice: uniform(new THREE.Color(0.075, 0.095, 0.16)),
+  uAccent: uniform(new THREE.Color(0.6, 0.15, 0.03)),
+  uTrim: uniform(new THREE.Color(0.012, 0.014, 0.02)),
+  uLine: uniform(new THREE.Color(0.05, 0.2, 0.2)),
+  uGlow: uniform(new THREE.Color(0.22, 0.95, 0.88)),
+  uRim: uniform(new THREE.Color(0.25, 0.55, 0.85)),
+  uMetal: uniform(0.4),
+};
+
 function heroSurface(partN) {
+  const U = suitUniforms;
   const p = positionGeometry; // rest pose (before skinning)
   const n = normalize(normalGeometry);
   const an0 = pow(abs(n), vec3(4.0));
@@ -266,17 +280,17 @@ function heroSurface(partN) {
   const accent = clamp(gaunt.add(boot).add(side).add(knee), 0.0, 1.0);
   const belt = isT.mul(step(0.945, p.y)).mul(step(p.y, 0.98));
   // base: deep navy weave, lattice ridges catch the light
-  const base = mix(vec3(0.02, 0.028, 0.06), vec3(0.03, 0.038, 0.075), cell);
-  let col = mix(base, vec3(0.075, 0.095, 0.16), lat);
+  const base = mix(U.uBase, U.uBase2, cell);
+  let col = mix(base, U.uLattice, lat);
   let rough = mix(0.62, 0.32, lat);
-  let metal = mix(0.05, 0.4, lat);
+  let metal = mix(0.05, U.uMetal, lat);
   // orange armour plates with seams
   const seam = isA.mul(smoothstep(0.0, 0.004, abs(p.y.sub(0.89))).oneMinus()).add(isL.mul(smoothstep(0.0, 0.004, abs(p.y.sub(0.18))).oneMinus()));
-  const acc = vec3(0.6, 0.15, 0.03).mul(cell.mul(0.15).add(0.85)).mul(seam.mul(0.7).oneMinus());
+  const acc = U.uAccent.mul(cell.mul(0.15).add(0.85)).mul(seam.mul(0.7).oneMinus());
   col = mix(col, acc, accent);
   rough = mix(rough, 0.3, accent);
   metal = mix(metal, 0.45, accent);
-  col = mix(col, vec3(0.012, 0.014, 0.02), belt);
+  col = mix(col, U.uTrim, belt);
   metal = mix(metal, 0.7, belt);
   rough = mix(rough, 0.25, belt);
   // height field: raised rubberised web + muscle definition (pecs, sternum, abs, deltoids)
@@ -294,7 +308,7 @@ function heroSurface(partN) {
   const pipeBoot = isL.mul(smoothstep(0.0, 0.004, abs(p.y.sub(0.27))).oneMinus());
   const pipeShoulder = isT.mul(smoothstep(0.0, 0.005, abs(p.y.sub(1.4).sub(abs(p.x).mul(-0.35)))).oneMinus()).mul(step(0.07, abs(p.x)));
   const piping = clamp(pipeSide.add(pipeGaunt).add(pipeBoot).add(pipeShoulder), 0.0, 1.0);
-  col = mix(col, vec3(0.012, 0.014, 0.02), piping.mul(0.85));
+  col = mix(col, U.uTrim, piping.mul(0.85));
   rough = mix(rough, 0.2, piping);
   const height = lat.mul(0.55).add(piping.mul(1.2))
     .sub(fr.mul(pec.add(stern.mul(0.8)).add(absL.mul(0.7)).add(absR.mul(0.7))).add(delt.mul(0.6)).mul(accent.mul(0.5).oneMinus()))
@@ -326,8 +340,8 @@ function heroSurface(partN) {
   // sparse glowing lattice cells in diagonal bands
   const bandG = step(0.93, fract(p.y.add(p.x.mul(0.6)).mul(3.0))).mul(step(0.7, cell));
   lines = clamp(lines.add(lat.mul(bandG).mul(0.18).mul(accent.oneMinus())), 0.0, 1.0);
-  col = mix(col, vec3(0.05, 0.2, 0.2), lines.mul(0.8));
-  const em = vec3(0.22, 0.95, 0.88).mul(lines).mul(mix(0.35, 2.0, worldUniforms.uNight));
+  col = mix(col, U.uLine, lines.mul(0.8));
+  const em = U.uGlow.mul(lines).mul(mix(0.35, 2.0, worldUniforms.uNight));
   return { col, rough, metal, em, height };
 }
 
@@ -380,7 +394,7 @@ export function createBodyMaterial(type, colors = {}) {
   }
   // rim light keeps the silhouette readable against the city
   const rim = pow(clamp(abs(dot(normalView, normalize(positionView.negate()))), 0.0, 1.0).oneMinus(), 3.0);
-  const rimC = hero ? vec3(0.25, 0.55, 0.85) : vec3(0.5, 0.55, 0.65);
+  const rimC = hero ? suitUniforms.uRim : vec3(0.5, 0.55, 0.65);
   mat.emissiveNode = materialEmissive.add(S.em).add(rimC.mul(rim).mul(mix(0.03, hero ? 0.22 : 0.08, worldUniforms.uNight)));
   return mat;
 }

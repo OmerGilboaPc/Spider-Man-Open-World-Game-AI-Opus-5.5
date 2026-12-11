@@ -16,6 +16,8 @@ export class CameraRig {
     this.fov = 70;
     this.idleLook = 0;
     this.shakeAmt = 0;
+    this.baseFov = 68;
+    this.shakeScale = 1;
     this.shakeT = 0;
     this.target = new THREE.Vector3();
     this.smoothTarget = new THREE.Vector3();
@@ -33,7 +35,7 @@ export class CameraRig {
   }
 
   shake(amount) {
-    this.shakeAmt = Math.max(this.shakeAmt, amount);
+    this.shakeAmt = Math.max(this.shakeAmt, amount * this.shakeScale);
   }
 
   snapBehind(yaw) {
@@ -84,7 +86,7 @@ export class CameraRig {
     baseDist += clamp(speed / 60, 0, 1) * 2.5;
     this.targetDist = baseDist;
     this.dist = damp(this.dist, this.targetDist, 3, dt);
-    const fovTarget = 68 + clamp((speed - 12) / 45, 0, 1) * 22 + (player.diving ? 6 : 0);
+    const fovTarget = this.baseFov + clamp((speed - 12) / 45, 0, 1) * 22 + (player.diving ? 6 : 0);
     this.fov = damp(this.fov, fovTarget, 2.5, dt);
     this.camera.fov = this.fov;
     this.camera.updateProjectionMatrix();

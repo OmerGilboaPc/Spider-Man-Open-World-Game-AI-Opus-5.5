@@ -2,6 +2,18 @@ import * as THREE from 'three/webgpu';
 import { DISTRICTS, districtAt, roadCenter, HALF, PITCH, GRID } from '../world/city.js';
 import { mulberry32, clamp, damp, formatTime } from '../core/utils.js';
 import { glowTexture } from '../world/materials.js';
+import { Rig, Poses } from '../player/rig.js';
+
+const HANG_POSE = {
+  spine: [-0.1, 0, 0], chest: [-0.1, 0, 0], head: [-0.35, 0, 0],
+  shL: [-2.9, 0, 0.25], shR: [-0.4, 0, -0.9], elL: [-0.2, 0, 0], elR: [-0.9, 0, 0],
+  thL: [-0.5, 0, 0.1], thR: [0.2, 0, -0.1], knL: [0.9, 0, 0], knR: [0.3, 0, 0], hipsY: 0,
+};
+const CARRIED_POSE = {
+  spine: [0.4, 0, 0], chest: [0.2, 0, 0], head: [0.1, 0, 0],
+  shL: [-0.6, 0, 0.5], shR: [-0.6, 0, -0.5], elL: [-1.3, 0, 0], elR: [-1.3, 0, 0],
+  thL: [-1.5, 0, 0.1], thR: [-1.5, 0, -0.1], knL: [1.6, 0, 0], knR: [1.6, 0, 0], hipsY: 0,
+};
 
 /**
  * Side activities scattered across New Harbor: timed mini-games with medals,
@@ -221,6 +233,71 @@ export class MiniGames {
     citizen.visible = false;
     scene.add(citizen);
     this.citizen = citizen;
+
+    // --- window washer (rescue): a hi-vis worker rig + hanging platform
+    this.worker = new Rig({ type: 'thug', rng: mulberry32(99) });
+    this.worker.mats.suit.userData.uni.uJacket.value.setHex(0xff7a14);
+    this.worker.mats.suit.userData.uni.uPants.value.setHex(0x2c3e55);
+    const hat = new THREE.Mesh(new THREE.SphereGeometry(0.15, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0xffd21a, roughness: 0.4 }));
+    hat.position.y = 0.13;
+    this.worker.j.head.add(hat);
+    this.worker.root.visible = false;
+    scene.add(this.worker.root);
+    const plat = new THREE.Group();
+    const steel = new THREE.MeshStandardMaterial({ color: 0x8a9096, roughness: 0.45, metalness: 0.8 });
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.12, 0.9), steel);
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.05, 0.05), steel);
+    rail.position.set(0, 1, 0.42);
+    for (const x of [-1.65, 1.65]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.06, 1, 0.06), steel);
+      post.position.set(x, 0.5, 0.42);
+      plat.add(post);
+    }
+    const bucket = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.17, 0.35, 10), new THREE.MeshStandardMaterial({ color: 0x2a6ad8, roughness: 0.6 }));
+    bucket.position.set(1, 0.24, 0);
+    plat.add(deck, rail, bucket);
+    plat.traverse((o) => o.isMesh && (o.castShadow = true));
+    plat.visible = false;
+    scene.add(plat);
+    this.platform = plat;
+    const cableGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 1, 0), new THREE.Vector3(), new THREE.Vector3(0, 1, 0)]);
+    this.cables = new THREE.LineSegments(cableGeo, new THREE.LineBasicMaterial({ color: 0x222222 }));
+    this.cables.frustumCulled = false;
+    this.cables.visible = false;
+    scene.add(this.cables);
+
+    // --- crashed car (rescue)
+    const wreck = new THREE.Group();
+    const paint = new THREE.MeshStandardMaterial({ color: 0x8a1f24, roughness: 0.35, metalness: 0.6 });
+    const glass = new THREE.MeshStandardMaterial({ color: 0x0c1218, roughness: 0.1, metalness: 0.9 });
+    const tyre = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.9 });
+    const bodyC = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.75, 4.4), paint);
+    bodyC.position.y = 0.75;
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.6, 2.2), glass);
+    cab.position.set(0, 1.42, -0.2);
+    const dent = new THREE.Mesh(new THREE.BoxGeometry(1.95, 0.5, 0.9), new THREE.MeshStandardMaterial({ color: 0x3a1214, roughness: 0.8, metalness: 0.3 }));
+    dent.position.set(0, 0.7, 2.05);
+    dent.rotation.x = 0.35;
+    wreck.add(bodyC, cab, dent);
+    for (const [x, z] of [[-0.95, 1.4], [0.95, 1.4], [-0.95, -1.4], [0.95, -1.4]]) {
+      const w = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.26, 14), tyre);
+      w.rotation.z = Math.PI / 2;
+      w.position.set(x, 0.36, z);
+      wreck.add(w);
+    }
+    // lies on its side
+    wreck.rotation.z = Math.PI / 2 - 0.12;
+    const wreckRoot = new THREE.Group();
+    wreck.position.set(0.95, 0, 0);
+    wreckRoot.add(wreck);
+    wreckRoot.traverse((o) => o.isMesh && (o.castShadow = true));
+    wreckRoot.visible = false;
+    scene.add(wreckRoot);
+    this.wreck = wreckRoot;
+    this.fireGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: 0xff6a1a, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }));
+    this.fireGlow.scale.setScalar(5);
+    this.fireGlow.visible = false;
+    scene.add(this.fireGlow);
     this.reqMarker = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: 0x7cff8a, depthTest: false, transparent: true, blending: THREE.AdditiveBlending, fog: false }));
     this.reqMarker.renderOrder = 10;
     this.reqMarker.visible = false;
@@ -229,7 +306,7 @@ export class MiniGames {
 
   // --------------------------------------------------------------- queries
   get busy() {
-    return !!this.active;
+    return !!this.active || !!this.game.story?.active;
   }
 
   bestFor(id) {
@@ -286,10 +363,14 @@ export class MiniGames {
   // --------------------------------------------------------------- input hooks
   tryInteract() {
     const p = this.game.player.pos;
-    if (this.active) return false;
+    if (this.active || this.game.story?.active) return false;
     const R = this.request;
     if (R && R.kind === 'cat' && !R.carrying && R.goal.distanceTo(p) < 4.5) {
       this._pickUpCat();
+      return true;
+    }
+    if (R && R.kind === 'crash' && R.pry <= 0 && R.fire <= 0.6 && Math.hypot(p.x - R.home.x, p.z - R.home.z) < 5) {
+      R.pry = 0.001;
       return true;
     }
     if (this.game.activities.race || (this.game.activities.crime && !this.game.activities.crime.done)) return false;
@@ -304,6 +385,31 @@ export class MiniGames {
 
   /** Web shot during a mini-game. Returns the hit point (for the web line) or null. */
   onWebShot(from, aimDir) {
+    const R = this.request;
+    if (R && !this.active) {
+      const camF = this.game.cam.forward(_v2);
+      const aimAt = (pos, range, cosMin) => {
+        _v.subVectors(pos, from);
+        const d = _v.length();
+        if (d > range) return false;
+        _v.divideScalar(d || 1);
+        return d < 6 || _v.dot(camF) > cosMin || _v.dot(aimDir) > cosMin;
+      };
+      if (R.kind === 'faller' && R.phase === 'fall' && aimAt(this.worker.root.position, 60, 0.8)) {
+        R.phase = 'webbed';
+        R.webT = 5;
+        this.game.onStyle?.('Web Save', 8);
+        this.game.hud.toast('Webbed! Now grab them!');
+        return this.worker.root.position.clone().setY(this.worker.root.position.y + 1);
+      }
+      if (R.kind === 'crash' && R.fire > 0.05 && aimAt(this.fireGlow.position, 40, 0.8)) {
+        R.webbedFire = 0.6;
+        R.fire = Math.max(0, R.fire - 0.18);
+        this.game.fx.burst(this.fireGlow.position, 16, { speed: 5, color: [0.92, 1, 1], size: 0.5, life: 0.5 });
+        if (R.fire <= 0.05) this.game.hud.toast('Fire smothered!');
+        return this.fireGlow.position.clone();
+      }
+    }
     const A = this.active;
     if (!A || A.countdown > 0) return null;
     const camF = this.game.cam.forward(_v2);
@@ -707,7 +813,12 @@ export class MiniGames {
     const game = this.game;
     const city = game.city;
     const p = game.player.pos;
-    const kind = this.rng() < 0.5 ? 'balloon' : 'cat';
+    const KINDS = ['balloon', 'cat', 'faller', 'crash', 'faller', 'crash'];
+    const kind = this._forceKind || KINDS[Math.floor(this.rng() * KINDS.length)];
+    this._forceKind = null;
+    if (kind === 'faller' && this._spawnFaller()) return;
+    if (kind === 'crash' && this._spawnCrash()) return;
+    if (kind === 'faller' || kind === 'crash') return;
     for (let tries = 0; tries < 30; tries++) {
       const ang = this.rng() * Math.PI * 2, dist = 120 + this.rng() * 160;
       const home = this._intersectionNear(p.x + Math.cos(ang) * dist, p.z + Math.sin(ang) * dist);
@@ -751,6 +862,212 @@ export class MiniGames {
     }
   }
 
+  _spawnFaller() {
+    const game = this.game;
+    const city = game.city;
+    const p = game.player.pos;
+    let best = null;
+    for (const b of city.buildings) {
+      if (b.landmark || b.h < 45 || b.h > 130) continue;
+      const d = Math.hypot(b.cx - p.x, b.cz - p.z);
+      if (d < 140 || d > 340) continue;
+      if (Math.abs(b.cx) > HALF - 40 || Math.abs(b.cz) > HALF - 40) continue;
+      if (!best || this.rng() < 0.15) best = b;
+    }
+    if (!best) return false;
+    const b = best;
+    // hang on the face looking toward the player
+    const dx = p.x - b.cx, dz = p.z - b.cz;
+    const f = b.footprint || b.top;
+    let pos, yaw;
+    if (Math.abs(dx) > Math.abs(dz)) {
+      pos = new THREE.Vector3(dx > 0 ? f.maxX + 0.7 : f.minX - 0.7, b.h * 0.62, b.cz);
+      yaw = dx > 0 ? Math.PI / 2 : -Math.PI / 2;
+    } else {
+      pos = new THREE.Vector3(b.cx, b.h * 0.62, dz > 0 ? f.maxZ + 0.7 : f.minZ - 0.7);
+      yaw = dz > 0 ? 0 : Math.PI;
+    }
+    // facade may step back at this height: hug the real surface
+    for (let k = 0; k < 30 && city.groundHeight(pos.x, pos.z, pos.y + 0.5) < pos.y - 1; k++) pos.addScaledVector(new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw)), -0.5);
+    pos.addScaledVector(new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw)), 0.9);
+    const roofY = b.h;
+    this.request = {
+      kind: 'faller', home: pos.clone().setY(0), goal: pos.clone(), title: 'Window washer rescue', phase: 'hang', t: 0, yaw, roofY, vel: new THREE.Vector3(), webT: 0,
+      objective: () => {
+        const R = this.request;
+        if (R.phase === 'hang') return `Reach the window washer before the cable snaps! (${Math.max(0, Math.ceil(45 - R.t))}s)`;
+        if (R.phase === 'fall') return 'Catch the falling worker! {webShoot} to web them';
+        if (R.phase === 'webbed') return 'Grab the worker before the web gives out!';
+        return 'Set the worker down safely on any roof or street';
+      },
+    };
+    this.platform.position.copy(pos).setY(pos.y - 0.9);
+    this.platform.rotation.set(0, yaw, 0.35);
+    this.platform.visible = true;
+    this.worker.root.position.copy(pos).setY(pos.y - 1.9);
+    this.worker.root.rotation.set(0, yaw + Math.PI, 0);
+    this.worker.root.visible = true;
+    this.cables.visible = true;
+    game.hud.toast('“Help! My platform cable is slipping!”');
+    game.audio.alert();
+    return true;
+  }
+
+  _spawnCrash() {
+    const game = this.game;
+    const city = game.city;
+    const p = game.player.pos;
+    for (let tries = 0; tries < 30; tries++) {
+      const ang = this.rng() * Math.PI * 2, dist = 130 + this.rng() * 170;
+      const c = this._intersectionNear(p.x + Math.cos(ang) * dist, p.z + Math.sin(ang) * dist);
+      if (Math.abs(c.x) > HALF - 30 || Math.abs(c.z) > HALF - 30) continue;
+      c.x += 6;
+      c.y = Math.max(0, city.groundHeight(c.x, c.z, 5));
+      if (c.y > 1) continue;
+      this.request = {
+        kind: 'crash', home: c.clone(), goal: c.clone(), title: 'Car crash rescue', t: 0, pry: 0, fire: 0.2, webbedFire: 0,
+        objective: () => {
+          const R = this.request;
+          return R.fire > 0.6 ? 'The fire is spreading! Web it with {webShoot}, then free the driver' : 'Free the trapped driver: hold {interact} at the car';
+        },
+      };
+      this.wreck.position.copy(c);
+      this.wreck.rotation.y = this.rng() * Math.PI * 2;
+      this.wreck.visible = true;
+      this.fireGlow.visible = true;
+      game.hud.crimeAlert('Vehicle collision, driver trapped', DISTRICTS[districtAt(c.x, c.z)].name);
+      game.audio.alert();
+      game.peds.react?.(c, 25, 'flee');
+      return true;
+    }
+    return false;
+  }
+
+  _updateFaller(dt, R) {
+    const game = this.game;
+    const p = game.player.pos;
+    const W = this.worker;
+    const plat = this.platform;
+    const cp = this.cables.geometry.attributes.position;
+    const top = R.goal;
+    if (R.phase === 'hang') {
+      // swaying platform, worker hanging off the rail by one hand
+      plat.rotation.z = 0.35 + Math.sin(this.time * 1.7) * 0.08;
+      W.setPose(HANG_POSE);
+      W.root.position.set(top.x + Math.sin(R.yaw) * 0.3, top.y - 2.3 + Math.sin(this.time * 1.7) * 0.1, top.z + Math.cos(R.yaw) * 0.3);
+      W.update(dt, 8);
+      cp.setXYZ(0, top.x - Math.cos(R.yaw) * 1.6, R.roofY, top.z + Math.sin(R.yaw) * 1.6);
+      cp.setXYZ(1, plat.position.x - Math.cos(R.yaw) * 1.6, plat.position.y + 1, plat.position.z + Math.sin(R.yaw) * 1.6);
+      cp.setXYZ(2, top.x + Math.cos(R.yaw) * 1.6, R.roofY, top.z - Math.sin(R.yaw) * 1.6);
+      cp.setXYZ(3, plat.position.x + Math.cos(R.yaw) * 1.6, plat.position.y + 0.2, plat.position.z - Math.sin(R.yaw) * 1.6);
+      cp.needsUpdate = true;
+      if (p.distanceTo(W.root.position) < 30 || R.t > 45) {
+        R.phase = 'fall';
+        R.vel.set(0, -2, 0);
+        this.cables.visible = false;
+        game.audio.hurt();
+        game.hud.toast('The cable snapped!');
+        game.setSlowmo(0.35, 0.8);
+        R.platV = 0;
+      }
+    } else if (R.phase === 'fall' || R.phase === 'webbed') {
+      if (R.phase === 'fall') {
+        R.vel.y -= 14 * dt;
+        R.vel.y = Math.max(R.vel.y, -26);
+        W.root.position.addScaledVector(R.vel, dt);
+        W.setPose(Poses.fall(this.time * 2));
+      } else {
+        R.webT -= dt;
+        W.setPose(HANG_POSE);
+        if (R.webT <= 0) {
+          R.phase = 'fall';
+          R.vel.set(0, -1, 0);
+          game.hud.toast('The web snapped!');
+        }
+      }
+      W.update(dt, 10);
+      const gy = Math.max(0, game.city.groundHeight(W.root.position.x, W.root.position.z, W.root.position.y + 1));
+      if (W.root.position.distanceTo(_v.copy(p).setY(p.y + 0.6)) < 3.6) {
+        const wasWebbed = R.phase === 'webbed';
+        R.phase = 'carry';
+        game.audio.collect();
+        game.onStyle?.(wasWebbed ? 'Rescue Grab' : 'Mid-air Catch', 12);
+        game.setSlowmo(0.4, 0.6);
+        game.hud.toast('Got you! Hold on.');
+      } else if (W.root.position.y < gy + 2.5) {
+        W.root.position.y = gy + 1;
+        return this._endRequest(false, 'Missed the catch, the worker hit an awning. Bruised, but alive.');
+      }
+    } else if (R.phase === 'carry') {
+      const hand = game.player.rig.handWorld('L', _v);
+      W.setPose(CARRIED_POSE);
+      W.root.position.copy(hand).setY(hand.y - 0.9);
+      W.root.quaternion.copy(game.player.quat);
+      W.update(dt, 12);
+      const st = game.player.state;
+      if ((st === 'ground' || st === 'perch') && game.player.landT > 0.3) {
+        W.root.position.copy(p).add(_v2.set(Math.sin(game.player.yaw + 1.2) * 1.2, 0, Math.cos(game.player.yaw + 1.2) * 1.2));
+        W.root.rotation.set(0, game.player.yaw, 0);
+        W.setPose(Poses.idle(0));
+        W.update(0.1, 30);
+        return this._endRequest(true, 'Window washer saved!');
+      }
+    }
+    // falling platform
+    if (R.phase !== 'hang' && plat.visible) {
+      R.platV = (R.platV || 0) + 22 * dt;
+      plat.position.y -= R.platV * dt;
+      plat.rotation.z += dt * 1.5;
+      if (plat.position.y < Math.max(0, game.city.groundHeight(plat.position.x, plat.position.z, plat.position.y + 1)) + 0.2) {
+        plat.visible = false;
+        game.fx.burst(plat.position, 30, { speed: 8, color: [0.6, 0.6, 0.62], size: 0.6, life: 0.6, drag: 3 });
+        game.audio.land(1);
+      }
+    }
+    const tgt = R.phase === 'hang' || R.phase === 'fall' || R.phase === 'webbed' ? W.root.position : null;
+    if (tgt) this.reqMarker.position.copy(tgt).setY(tgt.y + 3 + Math.sin(this.time * 4) * 0.3);
+    else this.reqMarker.position.copy(p).setY(p.y + 3.5);
+    R.goal.copy(tgt || p);
+  }
+
+  _updateCrash(dt, R) {
+    const game = this.game;
+    const p = game.player.pos;
+    const c = R.home;
+    // fire grows over time; webbing it knocks it back
+    R.fire = clamp(R.fire + dt * 0.012 - (R.webbedFire > 0 ? dt * 0.4 : 0), 0, 1);
+    R.webbedFire -= dt;
+    const fp = _v.copy(c).add(_v2.set(Math.sin(this.wreck.rotation.y) * 1.8, 1.2, Math.cos(this.wreck.rotation.y) * 1.8));
+    this.fireGlow.position.copy(fp);
+    this.fireGlow.scale.setScalar(2 + R.fire * 6 + Math.sin(this.time * 17) * 0.4);
+    this.fireGlow.material.opacity = 0.35 + R.fire * 0.6;
+    if (Math.random() < dt * (10 + R.fire * 40)) game.fx.emit(fp, _v2.set((Math.random() - 0.5) * 1.5, 3 + Math.random() * 3, (Math.random() - 0.5) * 1.5), { color: [1, 0.45 + Math.random() * 0.3, 0.1], size: 0.6 + R.fire, life: 0.5 });
+    if (Math.random() < dt * (4 + R.fire * 12)) game.fx.emit(fp, _v2.set((Math.random() - 0.5), 4 + Math.random() * 2, (Math.random() - 0.5)), { color: [0.18, 0.18, 0.19], size: 2 + R.fire * 2.5, life: 2.2 });
+    const d = Math.hypot(p.x - c.x, p.z - c.z);
+    if (d < 5 && p.y - c.y < 3) {
+      if (R.fire > 0.6) game.activities.interactHint = 'Too hot! Web the fire first';
+      else if (R.pry <= 0) game.activities.interactHint = 'Free the driver';
+    }
+    if (R.pry > 0) {
+      if (d > 6 || R.fire > 0.6) {
+        R.pry = 0;
+        game.hud.progress(null);
+      } else {
+        R.pry += dt;
+        game.hud.progress('Prying the door open…', Math.min(1, R.pry / 2.2));
+        if (Math.random() < dt * 8) game.audio.swish();
+        if (R.pry >= 2.2) {
+          game.hud.progress(null);
+          this.citizen.position.copy(c).add(_v2.set(3, 0, 3));
+          this.citizen.visible = true;
+          return this._endRequest(true, 'Driver pulled out safe!');
+        }
+      }
+    }
+    this.reqMarker.position.copy(c).setY(c.y + 5 + Math.sin(this.time * 4) * 0.3);
+    if (R.fire >= 1 && R.t > 20) return this._endRequest(false, 'Firefighters got there first. Driver safe, no thanks to you.');
+  }
+
   _pickUpCat() {
     const R = this.request;
     R.carrying = true;
@@ -762,13 +1079,19 @@ export class MiniGames {
     const game = this.game;
     const R = this.request;
     this.request = null;
-    this.cat.visible = this.balloon.visible = this.citizen.visible = this.reqMarker.visible = false;
+    this.cat.visible = this.balloon.visible = this.reqMarker.visible = false;
+    if (!(success && R.kind === 'crash')) this.citizen.visible = false;
+    else setTimeout(() => !this.request && (this.citizen.visible = false), 6000);
+    this.platform.visible = this.cables.visible = this.fireGlow.visible = false;
+    if (R.kind === 'faller') setTimeout(() => this.request?.kind !== 'faller' && (this.worker.root.visible = false), success ? 6000 : 3000);
+    if (R.kind === 'crash') setTimeout(() => this.request?.kind !== 'crash' && (this.wreck.visible = false), 8000);
+    game.hud.progress(null);
     this.requestTimer = 70 + this.rng() * 60;
     if (success) {
       game.hud.banner('CITIZEN HELPED', msg, 'success');
       game.audio.success();
       game.peds.react(R.home, 30, 'cheer');
-      game.activities.addXP(100, R.title);
+      game.activities.addXP(100, R.title, true);
       game.activities.save.helped = (game.activities.save.helped || 0) + 1;
     } else game.hud.toast(msg);
   }
@@ -781,6 +1104,15 @@ export class MiniGames {
     // citizen waves at the hero
     this.citizen.lookAt(p.x, this.citizen.position.y, p.z);
     this.citizenArm.rotation.z = 2.6 + Math.sin(this.time * 8) * 0.4;
+    if (R.kind === 'faller' || R.kind === 'crash') {
+      if (R.kind === 'faller') this._updateFaller(dt, R);
+      else this._updateCrash(dt, R);
+      if (!this.request) return;
+      this.reqMarker.visible = true;
+      this.reqMarker.scale.setScalar(clamp(this.reqMarker.position.distanceTo(p) * 0.035, 2.5, 10));
+      if (R.t > 240 || Math.hypot(R.home.x - p.x, R.home.z - p.z) > 900) this._endRequest(false, 'The emergency was handled by others');
+      return;
+    }
     const hand = game.player.rig.handWorld('L', _v);
     if (R.kind === 'balloon') {
       if (!R.caught) {
@@ -827,7 +1159,7 @@ export class MiniGames {
     // start markers
     for (const s of this.spots) {
       const near = s.pos.distanceToSquared(p) < 520 * 520;
-      s.marker.visible = !this.active && near;
+      s.marker.visible = !this.active && !game.story?.active && near;
       if (s.marker.visible) {
         s.ring.rotation.z += dt;
         s.sprite.position.y = s.pos.y + 3 + Math.sin(this.time * 2) * 0.3;
@@ -852,7 +1184,7 @@ export class MiniGames {
     }
     // citizen requests between other activities
     if (this.request) this._updateRequest(dt);
-    else if (act.save.tutorial >= 6 && !this.active && !act.race) {
+    else if (act.save.tutorial >= 6 && !this.active && !act.race && !game.story?.active) {
       this.requestTimer -= dt;
       if (this.requestTimer <= 0) {
         this._spawnRequest();

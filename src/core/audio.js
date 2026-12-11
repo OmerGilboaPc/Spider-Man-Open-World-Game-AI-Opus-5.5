@@ -204,6 +204,38 @@ export class Audio {
   ui() {
     this._tone({ type: 'sine', f0: 900, dur: 0.05, gain: 0.08 });
   }
+  /** Radio squelch at the start of a comms line. */
+  radio(villain = false) {
+    this._noiseBurst({ dur: 0.12, type: 'bandpass', freq: villain ? 900 : 2400, q: 2, gain: 0.12 });
+    this._tone({ type: 'square', f0: villain ? 420 : 1250, dur: 0.04, gain: 0.03, delay: 0.1 });
+    if (villain) this._tone({ type: 'sawtooth', f0: 120, f1: 60, dur: 0.3, gain: 0.05 });
+  }
+  /** Wordless 'voice' babble so lines feel spoken: short filtered syllables around a pitch. */
+  voice(pitch, n, villain = false) {
+    if (!this.ctx) return;
+    let d = 0.12;
+    for (let i = 0; i < n; i++) {
+      const len = 0.055 + Math.random() * 0.06;
+      const f = pitch * (0.85 + Math.random() * 0.35);
+      this._tone({ type: villain ? 'sawtooth' : 'triangle', f0: f, f1: f * (0.9 + Math.random() * 0.2), dur: len, gain: villain ? 0.018 : 0.03, delay: d });
+      d += len + 0.03 + (Math.random() < 0.15 ? 0.12 : 0);
+    }
+  }
+  thunder(dist = 1) {
+    if (!this.ctx) return;
+    const g = 0.5 / (0.6 + dist);
+    this._noiseBurst({ dur: 2.8, type: 'lowpass', freq: 380, freqEnd: 90, q: 0.5, gain: g, attack: 0.08 });
+    this._noiseBurst({ dur: 1.4, type: 'lowpass', freq: 900, freqEnd: 150, q: 0.4, gain: g * 0.6, attack: 0.02 });
+    this._tone({ type: 'sine', f0: 55, f1: 32, dur: 2.2, gain: g * 0.5, attack: 0.05 });
+  }
+  bossSlam() {
+    this._tone({ type: 'sine', f0: 90, f1: 28, dur: 0.6, gain: 0.7 });
+    this._noiseBurst({ dur: 0.5, type: 'lowpass', freq: 1400, freqEnd: 200, gain: 0.6 });
+    this._noiseBurst({ dur: 0.25, type: 'bandpass', freq: 4000, q: 2, gain: 0.2 });
+  }
+  charge(k) {
+    this._tone({ type: 'sawtooth', f0: 200 + k * 500, dur: 0.08, gain: 0.03 });
+  }
 
   /** Called every frame. */
   update(dt, { speed = 0, siren = 0, combat = 0, paused = false } = {}) {
