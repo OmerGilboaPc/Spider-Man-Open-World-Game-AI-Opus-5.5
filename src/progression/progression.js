@@ -22,8 +22,8 @@ export const SKILLS = [
   { id: 'webMaster', tree: 'combat', tier: 3, cost: 2, name: 'Web Master', desc: 'Enemies are webbed up in one fewer hit.' },
   { id: 'focusFlow', tree: 'combat', tier: 4, cost: 2, name: 'Focus Flow', desc: '+40% focus gained from hits and dodges.' },
 
-  { id: 'bombReload', tree: 'gadget', tier: 0, cost: 1, name: 'Quick Reload', desc: 'Web bombs recharge in 7s instead of 12s.' },
-  { id: 'bombCharge', tree: 'gadget', tier: 1, cost: 1, name: 'Extra Payload', desc: '+1 web bomb charge.' },
+  { id: 'bombReload', tree: 'gadget', tier: 0, cost: 1, name: 'Quick Reload', desc: 'All gadgets recharge 40% faster.' },
+  { id: 'bombCharge', tree: 'gadget', tier: 1, cost: 1, name: 'Extra Payload', desc: '+1 charge for every gadget.' },
   { id: 'bombBlast', tree: 'gadget', tier: 2, cost: 1, name: 'Shockweb', desc: 'Web bombs reach 50% further and knock enemies down.' },
   { id: 'styleMaster', tree: 'gadget', tier: 3, cost: 2, name: 'Showboat', desc: 'Style combos last 1.5s longer and bank 25% more XP.' },
   { id: 'crowdFavorite', tree: 'gadget', tier: 4, cost: 2, name: 'Crowd Favorite', desc: 'Helping citizens and stopping crimes gives +20% XP.' },
@@ -42,7 +42,7 @@ export const SUITS = [
     line: c(0.2, 0.14, 0.04), glow: c(1.0, 0.72, 0.28), rim: c(0.85, 0.35, 0.25), metal: 0.35, accentHex: 0x1a1b20, glowHex: 0xffb347, lensHex: 0xfff0d0,
   },
   {
-    id: 'arctic', name: 'Arctic Shell', desc: 'Insulated white plating for high-altitude work.', perk: 'Web bombs recharge 25% faster', unlock: { type: 'caches', n: 10, text: 'Collect 10 signal caches' },
+    id: 'arctic', name: 'Arctic Shell', desc: 'Insulated white plating for high-altitude work.', perk: 'Gadgets recharge 25% faster', unlock: { type: 'caches', n: 10, text: 'Collect 10 signal caches' },
     base: c(0.5, 0.53, 0.57), base2: c(0.58, 0.61, 0.66), lattice: c(0.72, 0.77, 0.83), accent: c(0.06, 0.2, 0.55), trim: c(0.08, 0.1, 0.13),
     line: c(0.1, 0.22, 0.4), glow: c(0.4, 0.75, 1.0), rim: c(0.5, 0.7, 1.0), metal: 0.25, accentHex: 0x2a5fb0, glowHex: 0x6ec3ff, lensHex: 0xd8ecff,
   },

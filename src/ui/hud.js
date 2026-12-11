@@ -4,6 +4,7 @@ import { clamp, formatTime } from '../core/utils.js';
 import { xpForLevel } from '../activities/activities.js';
 import { MINI_KINDS } from '../activities/minigames.js';
 import { SKILLS, SKILL_TREES, SUITS, applySuitLook } from '../progression/progression.js';
+import { gadgetIcon } from '../combat/gadgets.js';
 
 const MAP_EXT = 2000; // map covers -MAP_EXT..MAP_EXT metres
 const MAP_PX = 2000;
@@ -146,10 +147,17 @@ export class HUD {
     this.el.level.textContent = s.level;
     const xpF = s.xp / xpForLevel(s.level);
     this.el.xpRing.style.setProperty('--p', xpF);
-    // web bomb gadget
-    this.el.gadgetN.textContent = player.bombs;
-    this.el.gadget.classList.toggle('empty', player.bombs <= 0);
-    this.el.gadgetFill.style.width = `${player.bombs >= player.stats.bombMax ? 100 : (player.bombT / player.stats.bombReload) * 100}%`;
+    // selected gadget
+    const gs = this.game.gadgets?.hudState();
+    if (gs) {
+      if (gs.id !== this._gid) {
+        this._gid = gs.id;
+        this.el.gadget.querySelector('svg').outerHTML = gadgetIcon(gs.id);
+      }
+      this.el.gadgetN.textContent = gs.n;
+      this.el.gadget.classList.toggle('empty', gs.n <= 0);
+      this.el.gadgetFill.style.width = `${gs.frac * 100}%`;
+    }
     const gk = input.glyph('gadget');
     if (gk !== this._gk) this.el.gadgetKey.innerHTML = this._gk = gk;
     this.el.zips.innerHTML = Array.from({ length: player.stats.zipCharges }, (_, i) => `<i class="${i < player.zipCharges ? 'on' : ''}"></i>`).join('');
@@ -288,7 +296,7 @@ export class HUD {
       b.lag.style.width = `${b.lagF * 100}%`;
       const cls = `ebar${e.type === 'brute' ? ' brute' : ''}${e.webbedT > 0 ? ' webbed' : ''}${e.state === 'windup' ? ' warn' : ''}`;
       if (b.el.className !== cls) b.el.className = cls;
-      const tag = e.webbedT > 0 ? 'WEBBED' : e.type === 'brute' ? 'BRUTE' : e.type === 'gun' ? 'GUNNER' : '';
+      const tag = e.webbedT > 0 ? 'WEBBED' : e.type === 'brute' ? 'BRUTE' : e.type === 'gun' ? 'GUNNER' : e.type === 'shield' ? (e.hasShield ? 'SHIELD' : '') : e.type === 'jet' ? (e.jetOn ? 'JETPACK' : '') : '';
       if (b.tag.textContent !== tag) b.tag.textContent = tag;
     });
   }
@@ -384,6 +392,11 @@ export class HUD {
     this.stealthRoot.appendChild(d);
     this.barkEls.push({ el: d, e, t: 0 });
   }
+  gadgetPulse() {
+    this.el.gadget.classList.remove('pulse');
+    void this.el.gadget.offsetWidth;
+    this.el.gadget.classList.add('pulse');
+  }
   damageNumber(e, dmg, kind) {
     if (this.minimal) return;
     const pos = e.chestPos(new THREE.Vector3());
@@ -392,7 +405,8 @@ export class HUD {
     const d = document.createElement('div');
     const big = kind !== 'hit';
     d.className = `dmg${big ? ' big' : ''}${kind === 'finisher' ? ' fin' : ''}`;
-    d.textContent = Math.round(dmg);
+    if (kind === 'block') d.className = 'dmg blk';
+    d.textContent = typeof dmg === 'string' ? dmg : Math.round(dmg);
     $('dmg-nums').appendChild(d);
     this.dmgNums.push({ el: d, pos, t: 0 });
     if (this.dmgNums.length > 24) this.dmgNums.shift().el.remove();
@@ -719,6 +733,7 @@ export class HUD {
       <div><b>${st.minis}/${st.minisTotal}</b> Challenges</div>
       <div><b>${st.hideouts}/${st.hideoutsTotal}</b> Crew Hideouts</div>
       <div><b>${this.game.trophies?.count || 0}</b> Trophies</div>
+      <div><b>${(this.game.feed?.followers || 0).toLocaleString()}</b> Feed Followers</div>
       <div><b>${st.helped}</b> Citizens Helped</div>
       <div><b>${st.bestCombo.toLocaleString()}</b> Best Style Combo</div>`;
   }
@@ -1038,6 +1053,10 @@ export class HUD {
     items.push({ label: 'Crimes Stopped', right: `${st.crimes}`, desc: 'Respond to police scanner alerts.' });
     items.push({ label: 'Citizens Helped', right: `${st.helped}`, desc: 'Answer requests and rescues.' });
     items.push({ label: 'Best Style Combo', right: st.bestCombo.toLocaleString(), desc: 'Chain moves without touching the ground.' });
+    const posts = g.feed?.journal() || [];
+    items.push({ header: `HARBOR FEED · ${(g.feed?.followers || 0).toLocaleString()} FOLLOWERS` });
+    if (!posts.length) items.push({ label: 'No posts yet', right: '', desc: 'Help the city and New Harbor will start talking about you.' });
+    for (const p of posts) items.push({ label: `${p.name} <span class="handle">@${p.handle}</span>`, right: `♥ ${p.likes.toLocaleString()}`, desc: p.text });
     const tro = g.trophies?.journal?.() || [];
     if (tro.length) {
       items.push({ header: `TROPHIES · ${g.trophies.count}/${tro.length}` });
@@ -1064,6 +1083,7 @@ export class HUD {
       { label: `Invert Camera Y: ${g.input.invertY ? 'On' : 'Off'}`, act: () => (g.input.invertY = !g.input.invertY) },
       { label: `Camera Sensitivity: ${g.input.sensitivity.toFixed(1)}`, act: () => (g.input.sensitivity = g.input.sensitivity >= 2 ? 0.5 : +(g.input.sensitivity + 0.25).toFixed(2)) },
       { label: `Graphics: ${g.quality} (${g.backend})`, act: () => g.cycleQuality() },
+      { label: `Difficulty: ${g.settings.difficulty || 'Normal'}`, act: () => { const L = ['Friendly', 'Normal', 'Spectacular']; g.settings.difficulty = L[(L.indexOf(g.settings.difficulty || 'Normal') + 1) % 3]; } },
       { label: `Field of View: ${g.settings.fov}°`, act: () => { g.settings.fov = g.settings.fov >= 84 ? 60 : g.settings.fov + 4; g._applyExtra(); } },
       { label: `Camera Shake: ${g.settings.shake === 1 ? 'Full' : g.settings.shake > 0 ? 'Reduced' : 'Off'}`, act: () => { g.settings.shake = g.settings.shake === 1 ? 0.5 : g.settings.shake > 0 ? 0 : 1; g._applyExtra(); } },
       { label: `Speed Blur: ${g.settings.blur ? 'On' : 'Off'}`, act: () => { g.settings.blur = g.settings.blur ? 0 : 1; } },
@@ -1116,7 +1136,7 @@ export class HUD {
       ['jump', 'Jump · swing-jump · launch from perch · wall-jump · hold while falling: web wings glide'], ['zip', 'Web zip (air)'],
       ['launch', 'Point launch to highlighted perch · hold with no perch: charge a slingshot'],
       ['dodge', 'Dodge (combat) · Dive (air)'], ['attack', 'Attack combo · air trick'], ['strike', 'Web strike · interact'],
-      ['webShoot', 'Web shooter (3 hits webs enemies up)'], ['gadget', 'Web bomb: webs up every enemy in the blast'], ['finisherL', 'Finisher (1 focus bar)'], ['heal', 'Heal (1 focus bar)'],
+      ['webShoot', 'Web shooter (3 hits webs enemies up)'], ['gadget', 'Use gadget (hold for the gadget wheel, or keys 1–4)'], ['finisherL', 'Finisher (1 focus bar)'], ['heal', 'Heal (1 focus bar)'],
       ['menu', 'Hero menu: skills, suits, journal'],
       ['photo', 'Photo mode'], ['scan', 'Recenter camera'], ['map', 'Map'], ['pause', 'Pause'],
     ];

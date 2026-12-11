@@ -458,7 +458,7 @@ export class Hideouts {
       const u = Math.random();
       const x = side === 0 ? R.x0 + 0.5 : side === 1 ? R.x1 - 0.5 : R.x0 + u * (R.x1 - R.x0);
       const z = side === 2 ? R.z0 + 0.5 : side === 3 ? R.z1 - 0.5 : R.z0 + u * (R.z1 - R.z0);
-      const type = i === 0 && site.level >= 2 ? 'brute' : i % 3 === 1 ? 'gun' : 'melee';
+      const type = i === 0 && site.level >= 2 ? 'brute' : i === n - 1 && site.level >= 1 ? 'jet' : i % 4 === 2 ? 'shield' : i % 3 === 1 ? 'gun' : 'melee';
       const e = game.combat.spawn(new THREE.Vector3(x, site.y, z), type, site.group);
       // they zip-line in from above
       e.pos.y = site.y + 9 + Math.random() * 4;
@@ -484,6 +484,7 @@ export class Hideouts {
     else game.hud.banner('HIDEOUT CLEARED', `${site.name} · the crew is out of business`, 'success');
     game.audio.success();
     game.activities.addXP(xp, site.ghost ? 'Ghost Hideout' : 'Hideout Cleared', true);
+    game.feed?.event(site.ghost ? 'ghost' : 'hideout');
     for (const l of site.lights) {
       l.face.material = this.mats.pole;
       l.cone.visible = l.glow.visible = l.pool.visible = false;

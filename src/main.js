@@ -18,15 +18,23 @@ import { Player } from './player/player.js';
 import { Poses } from './player/rig.js';
 import { CameraRig } from './player/cameraRig.js';
 import { Combat } from './combat/combat.js';
+import { Gadgets, GADGETS } from './combat/gadgets.js';
 import { Activities } from './activities/activities.js';
 import { MiniGames } from './activities/minigames.js';
 import { Story } from './activities/story.js';
 import { Hideouts } from './activities/hideouts.js';
 import { HUD } from './ui/hud.js';
 import { PhotoMode } from './ui/photoMode.js';
+import { Feed } from './ui/feed.js';
 import { Progression } from './progression/progression.js';
 import { Trophies } from './progression/trophies.js';
 import { clamp } from './core/utils.js';
+
+const DIFFICULTY = {
+  Friendly: { taken: 0.5, dealt: 1.35 },
+  Normal: { taken: 1, dealt: 1 },
+  Spectacular: { taken: 1.45, dealt: 0.85 },
+};
 
 const _shD = new THREE.Vector3(), _shF = new THREE.Vector3();
 const QUALITY = {
@@ -54,6 +62,11 @@ class Game {
       ['WEB WINGS', 'Hold jump while falling to glide. Featherfall in the skill tree makes you glide further.'],
       ['COMBAT', 'Dodge just before an enemy strikes, when the warning turns red, for a Perfect Dodge and slow motion.'],
       ['GADGETS', 'Web bombs web up every enemy in the blast. Webbed enemies take 60% more damage.'],
+      ['GADGET WHEEL', 'Hold the gadget button to slow time and pick a gadget. Tap it to use the one you picked.'],
+      ['RIOT SHIELDS', 'Shield troopers block attacks from the front. Web Strike rips the shield away, or hit them from above.'],
+      ['JETPACKS', 'Jetpack troopers hover out of reach. Web them three times, shock them, or attack to leap up at them.'],
+      ['WALL PINS', 'Knock a beaten enemy into a wall and they stay stuck there. An Impact Web pins anyone.'],
+      ['HARBOR FEED', 'The city is watching. Stop crimes and save people to gain followers on the Harbor Feed.'],
       ['SUITS', 'Each suit has its own perk. Unlock them by playing and equip them from the Hero menu.'],
       ['STYLE', 'Chain moves without touching the ground to build your style combo and bank bonus XP.'],
       ['THE CITY', 'Sync Comm Towers to reveal challenges, caches and races on your map.'],
@@ -147,9 +160,12 @@ class Game {
     this.hideouts = new Hideouts(this);
     this.progression = new Progression(this);
     this.trophies = new Trophies(this);
+    this.gadgets = new Gadgets(this);
+    this.feed = new Feed(this);
     this.progression.applySuit();
     this.applyStats();
     this.player.bombs = this.player.stats.bombMax;
+    this.gadgets.refill();
     this._applySettings();
 
     // scan pulse effect
@@ -249,8 +265,12 @@ class Game {
     if (st.invertY !== undefined) this.input.invertY = st.invertY;
     if (st.sensitivity) this.input.sensitivity = st.sensitivity;
     if (st.music !== undefined) this.audio.musicOn = st.music;
-    this.settings = { fov: 68, minimal: false, subs: true, shake: 1, blur: 1, ...(st.extra || {}) };
+    this.settings = { fov: 68, minimal: false, subs: true, shake: 1, blur: 1, difficulty: 'Normal', ...(st.extra || {}) };
     this._applyExtra();
+  }
+  /** Damage the hero takes and deals, by difficulty. */
+  get difficulty() {
+    return DIFFICULTY[this.settings?.difficulty] || DIFFICULTY.Normal;
   }
   _applyExtra() {
     const x = this.settings;
@@ -317,6 +337,7 @@ class Game {
       if (score >= 40) {
         const xp = Math.round((score / 20) * this.player.stats.comboXP);
         this.activities.addXP(xp, 'Style Combo');
+        if (score >= 2500) this.feed?.event('combo');
         this.activities.save.bestCombo = Math.max(this.activities.save.bestCombo || 0, score);
         this.minigames?.onComboBank?.(score);
       }
@@ -330,6 +351,7 @@ class Game {
   onEnemyDown(e, kind) {
     this.styleXP += kind === 'finisher' ? 25 : 10;
     if (kind === 'finisher') this.trophies?.note('finishers');
+    if (kind === 'pin') this.feed?.event('pin');
     this._fightKOs = (this._fightKOs || 0) + 1;
     // last enemy of a real fight: slow-motion cinematic camera on the final blow
     const p = this.player.pos;
@@ -369,6 +391,7 @@ class Game {
       this.player.hp = this.player.maxHp;
       this.player.action = null;
       this.player.respawnT = 0.01;
+      this.gadgets.clear();
       if (this.activities.crime) this.activities._endCrime(false);
     }, 900);
     this.minigames.onHeroDown();
@@ -379,6 +402,9 @@ class Game {
   onLevelUp(level) {
     const prevZips = this.player.stats.zipCharges;
     this.applyStats();
+    if (level % 2 === 0) this.feed?.event('level');
+    const ng = GADGETS.find((x) => x.level === level);
+    if (ng) setTimeout(() => this.hud.toast(`New gadget: ${ng.name}. Hold ${this.input.glyph('gadget')} for the gadget wheel`), 3200);
     this.player.hp = this.player.maxHp;
     let perks = `+1 Skill Point · +8 Health · +6% Damage`;
     if (this.player.stats.zipCharges > prevZips) perks += ' · +1 Web Zip charge';
@@ -581,11 +607,14 @@ class Game {
       this.trophies.check();
     }
     this.trophies.update(dt);
+    this.feed.update(dt);
     // fight tracking for the final-hit camera
     if (this.player.inCombat) this._fightT = 0;
     else if ((this._fightT = (this._fightT || 0) + dt) > 4) this._fightKOs = 0;
+    this.gadgets.input(dt);
     this.player.update(gdt);
     this.combat.update(gdt);
+    this.gadgets.update(gdt);
     this.activities.update(gdt);
     this.minigames.update(gdt);
     this.story.update(gdt);

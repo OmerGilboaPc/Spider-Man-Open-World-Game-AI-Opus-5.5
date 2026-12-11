@@ -924,7 +924,6 @@ export class Player {
       this.game.fx.burst(this.pos.clone().setY(this.pos.y + 1), 30, { speed: 4, up: 3, color: [0.3, 1, 0.8], size: 0.5, life: 0.8 });
       this.game.audio.collect();
     }
-    if (input.pressed('gadget')) this.throwBomb();
     if (this.state === 'zip' || this.state === 'wall') return;
     // point launch (or start charging a slingshot when there is nothing to launch to)
     if (input.pressed('launch') && !this.action) {
@@ -990,6 +989,8 @@ export class Player {
     if (input.pressed('strike') && !this._miniShot() && !this.game.tryInteract()) {
       const tgt = combat.findTarget(this.pos, this._aimDir(), 30);
       if (tgt) {
+        // a web strike rips a riot shield away before the kick lands
+        if (tgt.hasShield) combat.dropShield(tgt, _v3.subVectors(tgt.pos, this.pos).setY(0).normalize().clone(), true);
         this.action = { type: 'strike', t: 0, dur: 1.2, target: tgt, lock: true };
         if (this.state === 'swing') this.setState('air');
         this.rig.handWorld('R', _v3);
@@ -1095,6 +1096,7 @@ export class Player {
         to.y = 0;
         const d = to.length();
         this.yaw = Math.atan2(to.x, to.z);
+        const dy = tgt.pos.y - p.y;
         if (d > 1.5 && a.t < a.dur * 0.5) {
           // lunge to target
           const sp = Math.min(32, d / 0.1);
@@ -1104,7 +1106,13 @@ export class Player {
           this.vel.x *= 0.5;
           this.vel.z *= 0.5;
         }
-        if (!a.hit && a.t > a.dur * 0.38 && d < 2.6) {
+        // leap up at hovering targets (jetpack troopers)
+        if (dy > 1.2 && a.t < a.dur * 0.6) {
+          this.vel.y = Math.min(24, dy / 0.12);
+          if (this.state === 'ground') this.setState('air');
+          a.leap = true;
+        }
+        if (!a.hit && a.t > a.dur * 0.38 && d < 2.6 && Math.abs(tgt.pos.y - p.y) < 2.4) {
           a.hit = true;
           const heavy = a.combo === 3;
           combat.damageEnemy(tgt, (heavy ? 36 : 20) * this.stats.damage, _v2.copy(to).normalize(), heavy ? 'launch' : 'hit');
@@ -1114,7 +1122,8 @@ export class Player {
         this.vel.x *= 0.85;
         this.vel.z *= 0.85;
       }
-      if (this.state === 'air' || this.state === 'swing') this.vel.y = Math.max(this.vel.y, -2);
+      if (a.leap) this.vel.y -= G * 0.5 * dt;
+      else if (this.state === 'air' || this.state === 'swing') this.vel.y = Math.max(this.vel.y, -2);
       else this.vel.y -= G * dt;
       const r = this._move(dt);
       if (r.landed && this.state !== 'ground') this.setState('ground');
@@ -1191,6 +1200,7 @@ export class Player {
 
   takeHit(dmg, fromDir) {
     if (this.invuln > 0 || this.respawnT > 0) return false;
+    dmg *= this.game.difficulty?.taken ?? 1;
     this.hp -= dmg;
     this.lastHurtT = 0;
     this.game.minigames?.onHeroHurt();

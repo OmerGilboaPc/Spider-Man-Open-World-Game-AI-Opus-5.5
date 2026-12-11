@@ -263,6 +263,42 @@ export class Audio {
     this._noiseBurst({ dur: 0.06, type: 'bandpass', freq: 1800, gain: 0.35, attack: 0.002 });
     this._tone({ type: 'square', f0: 2200, dur: 0.02, gain: 0.03, delay: 0.07 });
   }
+  /** Electric web: crackling arc with a buzzing tail. */
+  zap() {
+    this._noiseBurst({ dur: 0.3, type: 'highpass', freq: 3800, freqEnd: 1200, q: 0.8, gain: 0.32 });
+    this._tone({ type: 'sawtooth', f0: 95, f1: 70, dur: 0.35, gain: 0.08 });
+    this._tone({ type: 'square', f0: 2400, f1: 600, dur: 0.12, gain: 0.03 });
+  }
+  /** Trip mine armed: two short beeps. */
+  mineArm() {
+    this._tone({ type: 'sine', f0: 1700, dur: 0.05, gain: 0.06 });
+    this._tone({ type: 'sine', f0: 2200, dur: 0.06, gain: 0.06, delay: 0.09 });
+  }
+  /** Trip mine fires: tethers snap taut. */
+  tether() {
+    this._noiseBurst({ dur: 0.18, type: 'bandpass', freq: 1600, freqEnd: 5200, q: 2, gain: 0.35, attack: 0.01 });
+    this._tone({ type: 'triangle', f0: 300, f1: 900, dur: 0.15, gain: 0.08 });
+  }
+  /** Impact web: a heavy thump. */
+  impact() {
+    this._tone({ type: 'sine', f0: 180, f1: 50, dur: 0.22, gain: 0.45 });
+    this._noiseBurst({ dur: 0.16, type: 'lowpass', freq: 2400, freqEnd: 500, gain: 0.35 });
+  }
+  /** Harbor Feed notification. */
+  feed() {
+    this._tone({ type: 'sine', f0: 1320, dur: 0.06, gain: 0.04 });
+    this._tone({ type: 'sine', f0: 1760, dur: 0.09, gain: 0.035, delay: 0.07 });
+  }
+  /** Gadget wheel opens. */
+  wheel() {
+    this._tone({ type: 'sine', f0: 520, f1: 780, dur: 0.1, gain: 0.05 });
+  }
+  /** Shield blocks a blow. */
+  clang() {
+    this._tone({ type: 'square', f0: 1250, f1: 900, dur: 0.18, gain: 0.05 });
+    this._tone({ type: 'triangle', f0: 2800, f1: 2400, dur: 0.25, gain: 0.04 });
+    this._noiseBurst({ dur: 0.08, type: 'highpass', freq: 3000, gain: 0.2 });
+  }
   bossSlam() {
     this._tone({ type: 'sine', f0: 90, f1: 28, dur: 0.6, gain: 0.7 });
     this._noiseBurst({ dur: 0.5, type: 'lowpass', freq: 1400, freqEnd: 200, gain: 0.6 });

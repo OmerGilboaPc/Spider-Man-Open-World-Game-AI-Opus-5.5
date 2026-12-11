@@ -319,15 +319,18 @@ export class Activities {
       }
     };
     if (type.id === 'brawl') {
-      spawnAround(3 + (level > 3 ? 1 : 0), 'melee');
+      spawnAround(3 + (level > 3 ? 1 : 0) - (level >= 4 ? 1 : 0), 'melee');
+      if (level >= 4) spawnAround(1, 'shield', 4);
       if (level > 5) spawnAround(1, 'brute', 2);
     } else if (type.id === 'robbery') {
       spawnAround(2, 'melee');
-      spawnAround(2, 'gun', 6);
+      spawnAround(level >= 6 ? 1 : 2, 'gun', 6);
+      if (level >= 6) spawnAround(1, 'jet', 8);
       if (level > 2) spawnAround(1, 'brute', 2);
       this._placePolice(pos);
     } else if (type.id === 'rooftop') {
-      spawnAround(3, 'melee', 4);
+      spawnAround(level >= 3 ? 2 : 3, 'melee', 4);
+      if (level >= 3) spawnAround(1, 'jet', 7);
       spawnAround(1 + (level > 4 ? 1 : 0), 'gun', 8);
     } else if (type.id === 'chase') {
       const car = game.traffic.borrow();
@@ -465,6 +468,7 @@ export class Activities {
         game.hud.banner('CRIME STOPPED', c.type.name, 'success');
         game.audio.success();
         this.addXP(xp, c.type.name, true);
+        game.feed?.event('crime', { what: c.type.name.toLowerCase() });
         game.peds.react(p, 40, 'cheer');
         game.audio.cheer();
         setTimeout(() => this._endCrime(true), 5000);
@@ -550,6 +554,7 @@ export class Activities {
         this.game.hud.banner(medal ? `${medal} MEDAL` : 'RACE COMPLETE', `${c.name} — ${formatTime(t)}`, medal ? 'success' : 'info');
         this.game.audio.success();
         this.addXP(medal === 'GOLD' ? 300 : medal === 'SILVER' ? 200 : medal === 'BRONZE' ? 140 : 80, c.name);
+        this.game.feed?.event('race');
         this._endRace();
         return;
       }

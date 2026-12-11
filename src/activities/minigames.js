@@ -513,6 +513,7 @@ export class MiniGames {
     game.audio.success();
     game.peds.react(game.player.pos, 40, 'cheer');
     game.activities.addXP(MEDAL_XP[medal] || 90, K.name);
+    if (medal) game.feed?.event('medal');
   }
 
   // --------------------------------------------------------------- drone pursuit
@@ -774,7 +775,7 @@ export class MiniGames {
   }
 
   _spawnWave(A) {
-    const WAVES = [['melee', 'melee', 'melee'], ['melee', 'melee', 'gun', 'gun'], ['brute', 'melee', 'melee', 'gun', 'gun']];
+    const WAVES = [['melee', 'melee', 'melee'], ['melee', 'shield', 'gun', 'gun'], ['brute', 'melee', 'shield', 'gun', 'jet']];
     const b = A.spot.pos.building;
     const list = WAVES[A.wave];
     list.forEach((type, i) => {
@@ -1092,6 +1093,7 @@ export class MiniGames {
       game.audio.success();
       game.peds.react(R.home, 30, 'cheer');
       game.activities.addXP(100, R.title, true);
+      game.feed?.event(R.kind);
       game.activities.save.helped = (game.activities.save.helped || 0) + 1;
     } else game.hud.toast(msg);
   }

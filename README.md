@@ -26,7 +26,7 @@ Open the URL Vite prints (usually http://localhost:5173). A gamepad is recommend
 | Attack combo / air trick | X | Left mouse |
 | Web strike / interact / stealth takedown | Y | Right mouse / F |
 | Web shooter | RB | R |
-| Web bomb gadget | D-pad right | B |
+| Use gadget (hold for the gadget wheel) | D-pad right | B (or 1–4 to pick) |
 | Hero menu (skills, suits, journal) | D-pad left | K |
 | Finisher (1 focus bar) | L3 + R3 | G |
 | Heal (1 focus bar) | D-pad down | H |
@@ -54,13 +54,18 @@ Open the URL Vite prints (usually http://localhost:5173). A gamepad is recommend
   - Frames: Cinematic, Viewfinder, Polaroid, Comic Panel and a *Harbor Herald* front page, plus a Skyweaver stamp.
   - Hero poses, turn and any unlocked suit. Scene time of day, weather and crowds.
   - Shots are saved as PNG files, and a landmark in frame counts for Landmark Photos.
-- **Trophies:** 26 trophies (bronze, silver, gold and a platinum) across exploration, combat, stealth, story and style. They pop up when unlocked, with progress in the Journal.
+- **Harbor Feed:** the city's social network reacts to what you do, from stopped crimes and rescues to ghosted hideouts and wild combos. Posts slide in as you play, you gain followers, and the latest posts are kept in the Journal.
+- **Trophies:** 31 trophies (bronze, silver, gold and a platinum) across exploration, combat, stealth, story and style. They pop up when unlocked, with progress in the Journal.
 - **Final-hit camera:** the last blow of a fight plays in slow motion from a low cinematic angle with letterbox bars.
 - **Hero menu:**
   - **Skills:** a skill tree of 15 skills across Traversal, Combat and Gadgets, such as Momentum, Featherfall, Iron Weave, Evasive, Web Master, Shockweb and Showboat. You earn 1 point per level and 1 per story mission.
   - **Suits:** six suits, each with its own perk, unlocked by levelling, collecting caches, winning golds, stopping crimes and finishing the story. Preview them live on the hero.
   - **Journal:** story progress, every challenge with its medal, and city stats. Set a waypoint from any entry.
-- **Web bomb gadget:** a lobbed web grenade that webs up every enemy in its blast. It has charges and a recharge, and skills make it stronger.
+- **Gadget wheel:** hold the gadget button to slow time and pick a gadget, tap to use it. Each gadget has its own charges and recharge, and the Gadgets skills improve all of them.
+  - **Web Bomb:** a lobbed web grenade that webs up every enemy in its blast.
+  - **Electric Web** (level 3): shocks a target and arcs to three more. It stuns, knocks riot shields loose and drops jetpack troopers out of the sky.
+  - **Trip Mine** (level 5): the first enemy to step close yanks everyone nearby together and webs them up. In a crew hideout it takes guards out silently.
+  - **Impact Web** (level 7): a heavy web shot that blasts an enemy back and pins them to the nearest wall.
 - **Web-swinging:** pendulum physics with momentum, pumping at the bottom of the arc, swing-jumps, web zips, point launches, dives, wall-running and perching. A dynamic camera adds FOV kick, speed lines and wind audio.
   - **Perfect releases:** let go on the rising part of the arc for a speed boost. Chaining perfect moves builds **Flow**, which makes swings faster until you touch the ground.
   - **Web wings:** glide across the city while holding jump.
@@ -94,13 +99,16 @@ Open the URL Vite prints (usually http://localhost:5173). A gamepad is recommend
     - A car crash with a growing fire: web the flames down, then pry the door open to free the driver.
 - **Combat:**
   - Combos, web strikes, the web shooter, web bombs, perfect-dodge slow motion, finishers and healing.
-  - Melee, gunner and brute enemies, plus a boss.
+  - Melee, gunner and brute enemies, plus a boss. All of the Static's crew wear glowing violet bands.
+  - **Riot-shield troopers** block attacks from the front. Web Strike rips the shield away, or hit them from behind or above.
+  - **Jetpack troopers** hover over the street and shoot. Web them up, shock them or leap up and hit them to bring them down.
+  - **Wall pins:** knock a beaten enemy (or anyone, with an Impact Web) hard into a wall and they stay webbed to it.
   - Enemy health bars, floating damage numbers and hit markers.
 - **UI and UX:**
   - Compass strip with objective and waypoint markers, and an objective tracker.
   - Mission cards and a boss health bar.
   - Title screen showing your continue progress, and loading tips.
-  - Settings: field of view, camera shake, speed blur, subtitles, minimal HUD, invert Y, sensitivity and music.
+  - Settings: difficulty (Friendly, Normal, Spectacular), field of view, camera shake, speed blur, subtitles, minimal HUD, invert Y, sensitivity and music.
 - **Progression:** XP, levels, skill points, suits, medals and best combo, with autosave to localStorage.
 - **Audio:** everything is synthesized at runtime with WebAudio, including adaptive music.
 

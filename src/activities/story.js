@@ -780,6 +780,7 @@ export class Story {
     game.audio.success();
     game.peds.react(game.player.pos, 50, 'cheer');
     game.activities.addXP(M.xp, M.title);
+    game.feed?.event('story');
     game.activities.persist();
     game.applyStats();
     this.callT = 0;

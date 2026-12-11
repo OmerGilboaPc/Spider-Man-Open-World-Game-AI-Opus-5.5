@@ -508,6 +508,7 @@ export class PhotoMode {
       if (best && !save.photos.includes(best.id)) {
         save.photos.push(best.id);
         g.activities.addXP(120, `Landmark: ${best.name}`);
+        g.feed?.event('photo', { what: best.name });
         note = `New landmark: ${best.name}`;
       }
       g.activities.persist();

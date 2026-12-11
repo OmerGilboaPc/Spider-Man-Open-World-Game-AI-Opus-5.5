@@ -8,6 +8,52 @@ const _v2 = new THREE.Vector3();
 const _v3 = new THREE.Vector3();
 let enemySeed = 1;
 // strung-up guard: arms dangling, legs together
+// pinned to a wall: arms and legs splayed
+const PINNED_POSE = {
+  spine: [0, 0, 0], chest: [0, 0, 0], neck: [0.1, 0, 0], head: [0.25, 0.3, 0],
+  shL: [0, 0, 2.2], shR: [0, 0, -2.2], elL: [0, 0, 0.3], elR: [0, 0, -0.3],
+  thL: [0, 0, 0.35], thR: [0, 0, -0.35], knL: [0.15, 0, 0], knR: [0.15, 0, 0], hipsY: 0,
+};
+// the Static's crew wear glowing violet bands (and are easier to read at night)
+let crewGlow = null;
+const crewMat = () => (crewGlow ||= new THREE.MeshStandardMaterial({ color: 0x1a0828, emissive: 0xb070ff, emissiveIntensity: 3.2, roughness: 0.4 }));
+let shieldMats = null;
+const getShieldMats = () =>
+  (shieldMats ||= {
+    plate: new THREE.MeshStandardMaterial({ color: 0x5d6f86, metalness: 0.35, roughness: 0.22, emissive: 0x141024, emissiveIntensity: 1 }),
+    rim: new THREE.MeshStandardMaterial({ color: 0x0c0f14, emissive: 0xa45cff, emissiveIntensity: 1.2, roughness: 0.4 }),
+    pack: new THREE.MeshStandardMaterial({ color: 0x2a2f38, metalness: 0.85, roughness: 0.35 }),
+  });
+let webSplatTex = null;
+function splatTexture() {
+  if (webSplatTex) return webSplatTex;
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d');
+  g.strokeStyle = 'rgba(240,252,255,0.95)';
+  g.lineWidth = 2.2;
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2 + Math.random() * 0.2;
+    g.beginPath();
+    g.moveTo(64, 64);
+    g.lineTo(64 + Math.cos(a) * 60, 64 + Math.sin(a) * 60);
+    g.stroke();
+  }
+  for (let r = 14; r < 64; r += 12) {
+    g.beginPath();
+    for (let i = 0; i <= 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      const rr = r * (0.85 + Math.random() * 0.25);
+      if (i === 0) g.moveTo(64 + Math.cos(a) * rr, 64 + Math.sin(a) * rr);
+      else g.lineTo(64 + Math.cos(a) * rr, 64 + Math.sin(a) * rr);
+    }
+    g.stroke();
+  }
+  webSplatTex = new THREE.CanvasTexture(c);
+  webSplatTex.colorSpace = THREE.SRGBColorSpace;
+  return webSplatTex;
+}
+
 const HUNG_POSE = {
   spine: [0.05, 0, 0], chest: [0.05, 0, 0], neck: [0.1, 0, 0], head: [0.2, 0, 0],
   shL: [-0.2, 0, 2.8], shR: [-0.2, 0, -2.8], elL: [-0.2, 0, 0], elR: [-0.2, 0, 0],
@@ -17,10 +63,11 @@ const HUNG_POSE = {
 class Enemy {
   constructor(game, pos, type, opts = {}) {
     this.game = game;
-    this.type = type; // 'melee' | 'gun' | 'brute'
+    this.type = type; // 'melee' | 'gun' | 'brute' | 'shield' | 'jet'
     const rng = mulberry32(enemySeed++ * 7919);
     this.scale = opts.scale ?? (type === 'brute' ? 1.25 : 1);
     this.boss = !!opts.boss;
+    this.ranged = type === 'gun' || type === 'jet';
     this.name = opts.name || null;
     this.rig = new Rig({ type: 'thug', rng, scale: this.scale });
     this.rig.body.position.y = 0;
@@ -28,7 +75,7 @@ class Enemy {
     this.pos = pos.clone();
     this.vel = new THREE.Vector3();
     this.yaw = rng() * Math.PI * 2;
-    this.maxHp = opts.hp ?? (type === 'brute' ? 220 : type === 'gun' ? 60 : 80);
+    this.maxHp = opts.hp ?? (type === 'brute' ? 220 : type === 'gun' ? 60 : type === 'shield' ? 100 : type === 'jet' ? 70 : 80);
     this.hp = this.maxHp;
     this.state = 'idle';
     this.t = 0;
@@ -54,7 +101,75 @@ class Enemy {
     this.cocoon.position.y = 0.8;
     this.cocoon.visible = false;
     this.rig.root.add(this.cocoon);
-    if (type === 'gun') {
+    // crew markings: a glowing band round the mask and the left arm
+    if (!this.boss) {
+      const band = new THREE.Mesh(new THREE.TorusGeometry(0.108, 0.015, 6, 24), crewMat());
+      band.position.set(0, 0.13, 0.004);
+      band.rotation.x = Math.PI / 2;
+      band.scale.set(1, 1.05, 1);
+      this.rig.j.head.add(band);
+      for (const sh of [this.rig.j.shL, this.rig.j.shR]) {
+        const arm = new THREE.Mesh(new THREE.TorusGeometry(0.066, 0.02, 6, 16), crewMat());
+        arm.position.y = -0.11;
+        arm.rotation.x = Math.PI / 2;
+        sh.add(arm);
+      }
+      // a glowing sash across the chest and back
+      for (const z of [0.142, -0.112]) {
+        const sash = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.46, 0.02), crewMat());
+        sash.position.set(0, 0.06, z);
+        sash.rotation.z = 0.62;
+        this.rig.j.chest.add(sash);
+      }
+    }
+    if (type === 'shield') {
+      // riot shield held in front of the chest
+      const M = getShieldMats();
+      const sh = new THREE.Group();
+      const plate = new THREE.Mesh(new THREE.BoxGeometry(0.62, 1.05, 0.04), M.plate);
+      sh.add(plate);
+      for (const [w, h, x, y] of [[0.66, 0.04, 0, 0.53], [0.66, 0.04, 0, -0.53], [0.04, 1.1, 0.33, 0], [0.04, 1.1, -0.33, 0]]) {
+        const r = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.05), M.rim);
+        r.position.set(x, y, 0);
+        sh.add(r);
+      }
+      const slit = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.05, 0.05), M.rim);
+      slit.position.set(0, 0.3, 0.005);
+      sh.add(slit);
+      sh.position.set(0.04, -0.12, 0.42);
+      this.rig.j.chest.add(sh);
+      this.shieldObj = sh;
+      this.hasShield = true;
+      const baton = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.6, 6), new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.5 }));
+      baton.position.set(0, -0.3, 0.25);
+      baton.rotation.x = Math.PI / 2.4;
+      this.rig.j.elR.add(baton);
+    }
+    if (type === 'jet') {
+      // jetpack with twin thrusters
+      const M = getShieldMats();
+      const pack = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.42, 0.16), M.pack);
+      pack.position.set(0, 0.02, -0.21);
+      this.rig.j.chest.add(pack);
+      this.flames = [];
+      for (const sx of [-0.1, 0.1]) {
+        const noz = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.07, 0.14, 10), M.pack);
+        noz.position.set(sx, -0.26, -0.22);
+        this.rig.j.chest.add(noz);
+        const fl = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: 0xff9a40, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+        fl.position.set(sx, -0.5, -0.22);
+        fl.scale.set(0.35, 0.8, 1);
+        this.rig.j.chest.add(fl);
+        this.flames.push(fl);
+      }
+      const light = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.03, 0.01), crewMat());
+      light.position.set(0, 0.12, -0.13);
+      pack.add(light);
+      this.jetOn = true;
+      this.hoverH = 4.6 + rng() * 1.6;
+      game.post?.protect?.(this.rig.root);
+    }
+    if (type === 'gun' || type === 'jet') {
       const gun = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.1, 0.32), new THREE.MeshStandardMaterial({ color: 0x111111, metalness: 0.6, roughness: 0.4 }));
       gun.position.set(0, -0.32, 0.12);
       this.rig.j.elR.add(gun);
@@ -112,6 +227,7 @@ class Enemy {
   dispose() {
     this.game.scene.remove(this.rig.root);
     if (this.laser) this.game.scene.remove(this.laser);
+    if (this.splat) this.game.scene.remove(this.splat);
     if (this.slamRing) this.game.scene.remove(this.slamRing);
     this.rig.root.traverse((o) => {
       if (o.geometry) o.geometry.dispose();
@@ -138,6 +254,9 @@ export class Combat {
     // expanding web dome for blasts
     this.domeGeo = new THREE.IcosahedronGeometry(1, 2);
     this.blasts = [];
+    this.debris = [];
+    this.splatGeo = new THREE.PlaneGeometry(2.3, 2.3);
+    this.splatMat = new THREE.MeshBasicMaterial({ map: splatTexture(), transparent: true, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2 });
   }
 
   throwBomb(from, to) {
@@ -179,6 +298,7 @@ export class Combat {
       }
       e.webbedT = Math.max(e.webbedT, e.boss ? 1.2 : e.type === 'brute' ? 3 : 4.5);
       e.webHits = 0;
+      if (e.jetOn) this.breakJet(e);
     }
     game.fx.burst(pos, 60, { speed: R * 1.6, up: 2, gravity: 4, color: [0.92, 1, 1], size: 0.45, life: 0.6, drag: 4 });
     game.fx.burst(pos, 20, { speed: 5, color: [0.3, 1, 0.9], size: 0.9, life: 0.4, drag: 4 });
@@ -191,6 +311,7 @@ export class Combat {
     game.scene.add(dome);
     this.blasts.push({ mesh: dome, t: 0, R });
     game.trophies?.note('maxBomb', n);
+    if (n > 0) game.trophies?.note('g_bomb');
     if (n >= 2) game.onStyle?.(n >= 4 ? 'Web Bomb ×' + n : 'Web Bomb', 4 + n * 3);
     else if (n === 1) game.onStyle?.('Web Bomb', 4, true);
     return n;
@@ -205,6 +326,148 @@ export class Combat {
       this.damageEnemy(e, 12, dir, 'hit');
     }
     game.fx.burst(pos.clone().setY(pos.y + 1), 40, { speed: 10, color: [0.7, 0.5, 1], size: 0.4, life: 0.35, drag: 5 });
+  }
+
+  /** Electric web: shocks and stuns; knocks shields loose and grounds jetpacks. */
+  stun(e, dur, dir) {
+    if (!e.alive) return;
+    if (e.hasShield) this.dropShield(e, dir, false);
+    this.damageEnemy(e, 10, dir, 'shock');
+    if (!e.alive || e.boss) return;
+    this._releaseToken(e);
+    if (e.type === 'jet' && e.jetOn) return this.breakJet(e);
+    if (e.state === 'patrol' && e.guard) e.guard.aware = 1;
+    e.state = 'stun';
+    e.t = 0;
+    e.stunDur = e.type === 'brute' ? dur * 0.6 : dur;
+    e.vel.set(0, 0, 0);
+  }
+
+  /** Impact web: blasts an enemy back; slamming into a wall pins them there. */
+  impact(e, dir) {
+    if (e.hasShield) this.dropShield(e, dir, false);
+    this.damageEnemy(e, 22, dir, 'impact');
+    if (e.boss) return;
+    if (e.type === 'jet' && e.jetOn) this.breakJet(e, true);
+    if (e.type === 'brute' && e.alive) {
+      e.webbedT = Math.max(e.webbedT, 3);
+      e.vel.addScaledVector(dir, 4);
+      return;
+    }
+    if (e.alive) e.state = 'air';
+    e.t = 0;
+    e.vel.set(dir.x * 17, 3.5, dir.z * 17);
+    e.impactT = 1.2;
+  }
+
+  /** Trip-mine tether grabs an enemy (positions are driven by the gadget). */
+  tetherStart(e) {
+    this._releaseToken(e);
+    if (e.state === 'patrol') {
+      // silent in stealth: the guard is out before they can shout
+      e.alive = false;
+      e.stealthMine = true;
+    }
+    e.state = 'tethered';
+    e.t = 0;
+    e.vel.set(0, 0, 0);
+  }
+  tetherEnd(e, stealth) {
+    const game = this.game;
+    if (stealth || e.stealthMine) {
+      e.state = 'down';
+      e.webbedT = 1e6;
+      if (e.guard) game.hideouts?._takenDown(e, 'Trip Mine');
+      return;
+    }
+    if (e.type === 'jet' && e.jetOn) this.breakJet(e);
+    const dir = _v.set(Math.random() - 0.5, 0, Math.random() - 0.5).normalize();
+    this.damageEnemy(e, 12, dir, 'hit');
+    if (!e.alive) return;
+    e.state = 'approach';
+    e.webbedT = Math.max(e.webbedT, e.type === 'brute' ? 3.5 : 6);
+    e.webHits = 0;
+  }
+
+  /** Riot shield comes off: yanked towards the hero by a web, or knocked loose. */
+  dropShield(e, dir, yank) {
+    const game = this.game;
+    if (!e.hasShield) return;
+    e.hasShield = false;
+    const obj = e.shieldObj;
+    obj.updateWorldMatrix(true, false);
+    const wp = new THREE.Vector3(), wq = new THREE.Quaternion(), ws = new THREE.Vector3();
+    obj.matrixWorld.decompose(wp, wq, ws);
+    obj.removeFromParent();
+    obj.position.copy(wp);
+    obj.quaternion.copy(wq);
+    game.scene.add(obj);
+    const vel = yank
+      ? _v2.subVectors(game.player.pos, wp).setY(0).normalize().multiplyScalar(11).setY(5).clone()
+      : new THREE.Vector3(dir.x * 5, 5, dir.z * 5);
+    this.debris.push({ obj, vel, spin: new THREE.Vector3(Math.random() * 6 - 3, Math.random() * 8 - 4, Math.random() * 6 - 3), life: 3 });
+    game.audio.clang?.();
+    game.fx.burst(wp, 14, { speed: 6, color: [0.75, 0.55, 1], size: 0.35, life: 0.3 });
+    game.trophies?.note('shields');
+    game.onStyle?.(yank ? 'Shield Yank' : 'Shield Break', 6);
+    if (e.alive && e.state !== 'patrol') {
+      e.state = 'stagger';
+      e.t = 0;
+      e.vel.set(dir.x * 3, 0, dir.z * 3);
+    }
+  }
+
+  /** Jetpack sputters out: the trooper drops out of the sky. */
+  breakJet(e, launched = false) {
+    const game = this.game;
+    if (!e.jetOn) return;
+    e.jetOn = false;
+    for (const f of e.flames) f.visible = false;
+    if (e.state !== 'down') e.state = 'air';
+    e.t = 0;
+    if (!launched) e.vel.set(e.vel.x * 0.3, Math.min(e.vel.y, 1), e.vel.z * 0.3);
+    game.fx.burst(e.chestPos(_v2), 24, { speed: 4, up: 1, gravity: -1, color: [0.35, 0.33, 0.32], size: 0.9, life: 1.0, drag: 2 });
+    game.fx.burst(e.chestPos(_v2), 14, { speed: 6, color: [1, 0.6, 0.25], size: 0.35, life: 0.3 });
+    game.audio.hit(true);
+    game.trophies?.note('jets');
+    game.onStyle?.('Grounded', 6);
+  }
+
+  /** Stuck to a wall in a web splat (knocked out). */
+  pin(e, nx, nz) {
+    const game = this.game;
+    const wasAlive = e.alive;
+    e.state = 'pinned';
+    e.t = 0;
+    e.vel.set(0, 0, 0);
+    e.yaw = Math.atan2(nx, nz);
+    e.impactT = 0;
+    e.webbedT = 0;
+    e.cocoon.visible = false;
+    if (e.jetOn) this.breakJet(e, true);
+    const gy = game.city.groundHeight(e.pos.x, e.pos.z, e.pos.y + 0.5);
+    e.pos.y = clamp(e.pos.y, gy + 0.35, gy + 4.5);
+    e.pos.x += nx * 0.05;
+    e.pos.z += nz * 0.05;
+    const splat = new THREE.Mesh(this.splatGeo, this.splatMat);
+    splat.position.set(e.pos.x - nx * 0.3, e.pos.y + 1.1 * e.scale, e.pos.z - nz * 0.3);
+    splat.lookAt(splat.position.x + nx, splat.position.y, splat.position.z + nz);
+    splat.rotation.z = Math.random() * Math.PI;
+    game.scene.add(splat);
+    e.splat = splat;
+    game.post?.protect?.(splat);
+    game.fx.burst(splat.position, 30, { speed: 7, color: [0.92, 1, 1], size: 0.45, life: 0.5, drag: 4 });
+    game.audio.impact?.();
+    game.cam.shake(0.35);
+    game.trophies?.note('pins');
+    game.onStyle?.('Wall Pin', 8);
+    if (wasAlive) {
+      e.alive = false;
+      e.hp = 0;
+      e.tele.visible = false;
+      this._releaseToken(e);
+      game.onEnemyDown?.(e, 'pin');
+    }
   }
 
   spawn(pos, type, group, opts) {
@@ -256,7 +519,7 @@ export class Combat {
     for (const e of this.enemies) {
       if (!e.alive || e.state !== 'windup') continue;
       const remain = e.windupDur - e.t;
-      if (remain < window && e.pos.distanceTo(pos) < (e.type === 'gun' ? 40 : 4)) return true;
+      if (remain < window && e.pos.distanceTo(pos) < (e.ranged ? 40 : 4)) return true;
     }
     for (const e of this.enemies) if (e.alive && e.state === 'slam' && 1.1 - e.t < window + 0.15 && e.pos.distanceTo(pos) < 9.5) return true;
     for (const p of this.projectiles) if (p.kind === 'bullet' && p.pos.distanceTo(pos) < 12) return true;
@@ -282,7 +545,17 @@ export class Combat {
       }
       return;
     }
+    // riot shields stop blows from the front (unless the hero comes from above)
+    if (e.hasShield && e.webbedT <= 0 && e.state !== 'stun' && (kind === 'hit' || kind === 'launch')) {
+      const fx = Math.sin(e.yaw), fz = Math.cos(e.yaw);
+      const above = game.player.pos.y - e.pos.y > 1.3;
+      if (!above && fx * dir.x + fz * dir.z < -0.15) {
+        this.block(e, dir);
+        return;
+      }
+    }
     if (e.webbedT > 0) dmg *= e.boss ? 1.25 : 1.6;
+    dmg *= game.difficulty?.dealt ?? 1;
     if (e.boss && kind === 'finisher') dmg = 160;
     game.hud.damageNumber?.(e, dmg, kind);
     e.hp -= dmg;
@@ -321,6 +594,7 @@ export class Combat {
       }
       return;
     }
+    if (e.jetOn && (kind === 'launch' || kind === 'finisher' || e.hp < e.maxHp * 0.45)) this.breakJet(e, true);
     if (e.type === 'brute' && kind === 'hit' && e.webbedT <= 0) {
       e.vel.addScaledVector(dir, 1.5);
       return;
@@ -334,6 +608,28 @@ export class Combat {
       e.vel.set(dir.x * 3.5, 0, dir.z * 3.5);
     }
     e.t = 0;
+  }
+
+  /** A blow (or web) glances off a riot shield. */
+  block(e, dir) {
+    const game = this.game;
+    const sp = e.chestPos(_v2).addScaledVector(_v3.set(Math.sin(e.yaw), 0, Math.cos(e.yaw)), 0.5);
+    game.fx.burst(sp, 18, { speed: 7, color: [1, 0.85, 0.5], size: 0.3, life: 0.25, drag: 4 });
+    game.fx.burst(sp, 8, { speed: 3, color: [0.7, 0.5, 1], size: 0.5, life: 0.3 });
+    game.audio.clang?.();
+    game.hitstop(0.05);
+    game.cam.shake(0.3);
+    game.hud.damageNumber?.(e, 'BLOCKED', 'block');
+    const p = game.player;
+    if (p.state === 'ground') {
+      p.vel.x -= dir.x * 7;
+      p.vel.z -= dir.z * 7;
+    }
+    e.yaw = Math.atan2(-dir.x, -dir.z);
+    if (!this._blockMsgT || performance.now() - this._blockMsgT > 9000) {
+      this._blockMsgT = performance.now();
+      game.hud.toast(`Riot shield! ${game.input.glyph('strike')} Web Strike yanks it away, or hit from behind or above`);
+    }
   }
 
   shootWeb(player, e) {
@@ -405,7 +701,7 @@ export class Combat {
       let rate = 12;
       if (e.webbedT > 0) {
         e.webbedT -= dt;
-        e.cocoon.visible = true;
+        e.cocoon.visible = e.state !== 'pinned';
         if (e.webbedT <= 0) {
           e.cocoon.visible = false;
           e.webHits = 0;
@@ -434,6 +730,27 @@ export class Combat {
           e.vel.set(0, 0, 0);
           break;
         }
+        case 'pinned': {
+          pose = PINNED_POSE;
+          e.vel.set(0, 0, 0);
+          break;
+        }
+        case 'tethered': {
+          pose = Poses.hurt(e.t);
+          rate = 20;
+          e.vel.set(0, 0, 0);
+          break;
+        }
+        case 'stun': {
+          // electrified: twitching on the spot
+          const j = Math.sin(e.t * 47) * 0.25;
+          pose = { ...Poses.hurt(0), head: [0.4, j, 0], shL: [-0.6, 0, 1.2 + j], shR: [-0.6, 0, -1.2 - j] };
+          rate = 30;
+          e.vel.multiplyScalar(Math.exp(-8 * dt));
+          if (Math.random() < dt * 14) game.fx.burst(e.chestPos(_v2).add(_v3.set(Math.random() - 0.5, Math.random() - 0.4, Math.random() - 0.5)), 3, { speed: 4, color: [0.6, 0.9, 1], size: 0.25, life: 0.12 });
+          if (e.t > e.stunDur) e.state = 'approach';
+          break;
+        }
         case 'idle': {
           pose = Poses.idle(e.animT);
           if (dist < 45 && Math.abs(dy) < 15) e.state = 'approach';
@@ -446,7 +763,7 @@ export class Combat {
             e.vel.set(0, 0, 0);
             break;
           }
-          const want = e.type === 'gun' ? 13 : e.type === 'brute' ? 2.6 : 2.2;
+          const want = e.ranged ? 13 : e.type === 'brute' ? 2.6 : 2.2;
           const dirX = dist > 0.01 ? toP.x / dist : 0, dirZ = dist > 0.01 ? toP.z / dist : 0;
           let sp = 0;
           let mvx = 0, mvz = 0;
@@ -454,7 +771,7 @@ export class Combat {
             sp = e.boss ? 5.2 : e.type === 'brute' ? 4.2 : 5.5;
             mvx = dirX;
             mvz = dirZ;
-          } else if (dist < want - 2 && e.type === 'gun') {
+          } else if (dist < want - 2 && e.ranged) {
             sp = 4;
             mvx = -dirX;
             mvz = -dirZ;
@@ -478,7 +795,7 @@ export class Combat {
           e.vel.z = damp(e.vel.z, mvz * sp, 8, dt);
           e.yaw = dampAngle(e.yaw, Math.atan2(toP.x, toP.z), 8, dt);
           const hsp = Math.hypot(e.vel.x, e.vel.z);
-          pose = hsp > 0.5 ? Poses.run(e.animT * (4 + hsp), Math.min(1, hsp / 5)) : e.type === 'gun' ? Poses.aimGun() : Poses.idle(e.animT);
+          pose = hsp > 0.5 ? Poses.run(e.animT * (4 + hsp), Math.min(1, hsp / 5)) : e.ranged ? Poses.aimGun() : Poses.idle(e.animT);
           e.cooldown -= dt;
           if (e.boss) {
             e.slamCD -= dt;
@@ -491,15 +808,15 @@ export class Combat {
               break;
             }
           }
-          const inRange = e.type === 'gun' ? dist < 30 && player.state !== 'swing' || dist < 20 : dist < want + 1.2;
-          if (e.cooldown <= 0 && inRange && Math.abs(dy) < 6 && player.respawnT <= 0) {
-            const maxTokens = e.type === 'gun' ? 3 : 2;
+          const inRange = e.ranged ? dist < 30 && player.state !== 'swing' || dist < 20 : dist < want + 1.2;
+          if (e.cooldown <= 0 && inRange && Math.abs(dy) < (e.type === 'jet' ? 11 : 6) && player.respawnT <= 0) {
+            const maxTokens = e.ranged ? 3 : 2;
             if (this.tokens < maxTokens) {
               this.tokens++;
               e.hasToken = true;
               e.state = 'windup';
               e.t = 0;
-              e.windupDur = e.type === 'gun' ? 1.0 : e.type === 'brute' ? 0.85 : 0.6;
+              e.windupDur = e.ranged ? 1.0 : e.type === 'brute' ? 0.85 : 0.6;
               e.vel.set(0, 0, 0);
               game.audio.sense();
             } else e.cooldown = 0.5 + Math.random();
@@ -508,14 +825,14 @@ export class Combat {
         }
         case 'windup': {
           e.yaw = dampAngle(e.yaw, Math.atan2(toP.x, toP.z), 10, dt);
-          pose = e.type === 'gun' ? Poses.aimGun() : Poses.windup(e.t);
+          pose = e.ranged ? Poses.aimGun() : Poses.windup(e.t);
           const remain = e.windupDur - e.t;
           e.tele.visible = true;
           const pulse = 0.7 + 0.5 * Math.sin(e.t * 30);
           e.tele.scale.setScalar(0.6 + pulse * 0.5);
           e.tele.material.color.setHex(remain < 0.42 ? 0xff3322 : 0xffaa33);
           senseLevel = Math.max(senseLevel, remain < 0.42 ? 1 : 0.5);
-          if (e.type === 'gun') {
+          if (e.ranged) {
             if (!e.laser) {
               e.laser = new THREE.Mesh(this.tracerGeo, this.laserMat);
               game.scene.add(e.laser);
@@ -531,7 +848,7 @@ export class Combat {
           if (e.t >= e.windupDur) {
             e.tele.visible = false;
             if (e.laser) e.laser.visible = false;
-            if (e.type === 'gun') {
+            if (e.ranged) {
               this._bullet(e, player);
               e.state = 'approach';
             } else {
@@ -604,6 +921,10 @@ export class Combat {
           if (e.pos.y <= groundY + 0.01 && e.vel.y < 0 && e.t > 0.1) {
             e.state = e.alive ? 'approach' : 'down';
             e.vel.set(0, 0, 0);
+            if (e.impactT > 0 && e.alive) {
+              e.webbedT = Math.max(e.webbedT, 5);
+              e.impactT = 0;
+            }
             game.audio.land(0.6);
           }
           break;
@@ -621,8 +942,11 @@ export class Combat {
       }
       // integrate
       e.pos.addScaledVector(e.vel, dt);
-      // push out of buildings
-      city.forBoxesNear(e.pos.x, e.pos.z, 1, (b) => {
+      // push out of buildings (remembering which wall we hit)
+      let wallX = 0, wallZ = 0;
+      const pinnable = e.state === 'pinned' || e.state === 'hung' || e.state === 'tethered' ? false : true;
+      if (e.impactT > 0) e.impactT -= dt;
+      if (pinnable) city.forBoxesNear(e.pos.x, e.pos.z, 1, (b) => {
         if (b.kind === 'walk') return;
         const r = 0.35;
         if (e.pos.x + r <= b.minX || e.pos.x - r >= b.maxX || e.pos.z + r <= b.minZ || e.pos.z - r >= b.maxZ) return;
@@ -630,11 +954,20 @@ export class Combat {
         const px1 = e.pos.x + r - b.minX, px2 = b.maxX - (e.pos.x - r);
         const pz1 = e.pos.z + r - b.minZ, pz2 = b.maxZ - (e.pos.z - r);
         const m = Math.min(px1, px2, pz1, pz2);
-        if (m === px1) e.pos.x -= px1; else if (m === px2) e.pos.x += px2; else if (m === pz1) e.pos.z -= pz1; else e.pos.z += pz2;
+        if (m === px1) { e.pos.x -= px1; wallX = -1; wallZ = 0; } else if (m === px2) { e.pos.x += px2; wallX = 1; wallZ = 0; } else if (m === pz1) { e.pos.z -= pz1; wallX = 0; wallZ = -1; } else { e.pos.z += pz2; wallX = 0; wallZ = 1; }
       });
+      // knocked hard into a wall: webbed to it (Impact Web pins anyone, otherwise only the beaten)
+      if ((wallX || wallZ) && !e.boss && (e.state === 'air' || e.state === 'down')) {
+        const hsp = Math.hypot(e.vel.x, e.vel.z);
+        const into = -(e.vel.x * wallX + e.vel.z * wallZ);
+        if (into > 4 && hsp > 5 && (e.impactT > 0 || !e.alive || (e.hp < e.maxHp * 0.35 && e.type !== 'brute'))) this.pin(e, wallX, wallZ);
+      }
       const gy = city.groundHeight(e.pos.x, e.pos.z, e.pos.y + 0.6);
-      if (e.state === 'hung' || e.state === 'takedown') {
+      if (e.state === 'hung' || e.state === 'takedown' || e.state === 'pinned' || e.state === 'tethered') {
         // held by a web line
+      } else if (e.jetOn && e.state !== 'air') {
+        // jetpack trooper hovers above the street
+        e.pos.y = damp(e.pos.y, gy + e.hoverH + Math.sin(e.animT * 1.7) * 0.35, 2.5, dt);
       } else if (e.state !== 'air' && e.state !== 'down') e.pos.y = gy;
       else if (e.pos.y < gy) e.pos.y = gy;
       if (e.pos.y < -50) {
@@ -649,6 +982,13 @@ export class Combat {
         e.aura.material.opacity = e.alive ? 0.25 + 0.15 * Math.sin(e.animT * 13) + (e.state === 'slam' ? 0.35 : 0) : 0;
         if (e.alive && Math.random() < dt * 6) game.fx.burst(e.chestPos(_v2).add(_v3.set(Math.random() - 0.5, Math.random() - 0.3, Math.random() - 0.5)), 3, { speed: 5, color: [0.75, 0.55, 1], size: 0.25, life: 0.15 });
         if (e.state !== 'slam' && e.slamRing.visible) e.slamRing.visible = false;
+      }
+      if (e.jetOn) {
+        for (const f of e.flames) {
+          const k = 0.75 + Math.random() * 0.5;
+          f.scale.set(0.3 * k, 0.75 * k, 1);
+        }
+        if (Math.random() < dt * 10) game.fx.burst(_v2.set(e.pos.x, e.pos.y + 0.55, e.pos.z), 1, { speed: 1, up: -3, color: [1, 0.6, 0.3], size: 0.3, life: 0.25 });
       }
       // visual
       const r = e.rig;
@@ -673,6 +1013,10 @@ export class Combat {
         e.cocoon.rotation.x = 0;
         e.cocoon.position.set(0, 0.62, 0);
         e.cocoon.scale.set(0.72, 1.2, 0.72);
+      } else if (e.state === 'pinned') {
+        r.root.rotation.set(0, e.yaw, 0);
+        r.body.rotation.x = 0;
+        r.body.position.y = 0;
       } else if (e.state === 'air') {
         r.root.rotation.set(0, e.yaw, 0);
         r.body.rotation.x = damp(r.body.rotation.x, -0.9, 6, dt);
@@ -700,7 +1044,10 @@ export class Combat {
         if (d < p.speed * dt + 0.3) {
           dead = true;
           const e = p.target;
-          if (e.alive) {
+          const fromP = _v3.subVectors(e.pos, player.pos).setY(0).normalize();
+          if (e.alive && e.hasShield && e.webbedT <= 0 && e.state !== 'stun' && Math.sin(e.yaw) * fromP.x + Math.cos(e.yaw) * fromP.z < -0.15) {
+            this.block(e, fromP);
+          } else if (e.alive) {
             e.webHits++;
             game.fx.burst(tp, 10, { speed: 4, color: [0.9, 1, 1], size: 0.4, life: 0.4 });
             game.audio.hit(false);
@@ -714,6 +1061,7 @@ export class Combat {
               e.webbedT = 7;
               e.state = 'approach';
               game.onStyle?.('Webbed Up', 5);
+              if (e.jetOn) this.breakJet(e);
             }
           }
         } else p.pos.addScaledVector(to.divideScalar(d), p.speed * dt);
@@ -754,6 +1102,29 @@ export class Combat {
         game.scene.remove(b.mesh);
         b.mesh.material.dispose();
         this.blasts.splice(i, 1);
+      }
+    }
+
+    // loose shields tumbling away
+    for (let i = this.debris.length - 1; i >= 0; i--) {
+      const d = this.debris[i];
+      d.life -= dt;
+      d.vel.y -= 22 * dt;
+      d.obj.position.addScaledVector(d.vel, dt);
+      const gy = city.groundHeight(d.obj.position.x, d.obj.position.z, d.obj.position.y + 0.5) + 0.05;
+      if (d.obj.position.y < gy) {
+        d.obj.position.y = gy;
+        d.vel.multiplyScalar(0.4);
+        d.vel.y = Math.abs(d.vel.y) * 0.3;
+        d.spin.multiplyScalar(0.5);
+      }
+      d.obj.rotation.x += d.spin.x * dt;
+      d.obj.rotation.y += d.spin.y * dt;
+      d.obj.rotation.z += d.spin.z * dt;
+      if (d.life < 0.5) d.obj.scale.setScalar(Math.max(0.01, d.life / 0.5));
+      if (d.life <= 0) {
+        game.scene.remove(d.obj);
+        this.debris.splice(i, 1);
       }
     }
 
