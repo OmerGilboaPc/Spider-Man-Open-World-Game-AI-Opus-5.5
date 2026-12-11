@@ -21,8 +21,11 @@ import { Combat } from './combat/combat.js';
 import { Activities } from './activities/activities.js';
 import { MiniGames } from './activities/minigames.js';
 import { Story } from './activities/story.js';
+import { Hideouts } from './activities/hideouts.js';
 import { HUD } from './ui/hud.js';
+import { PhotoMode } from './ui/photoMode.js';
 import { Progression } from './progression/progression.js';
+import { Trophies } from './progression/trophies.js';
 import { clamp } from './core/utils.js';
 
 const _shD = new THREE.Vector3(), _shF = new THREE.Vector3();
@@ -55,6 +58,10 @@ class Game {
       ['STYLE', 'Chain moves without touching the ground to build your style combo and bank bonus XP.'],
       ['THE CITY', 'Sync Comm Towers to reveal challenges, caches and races on your map.'],
       ['BOSSES', 'Ground slams can be avoided by jumping or dodging out of the ring before it turns red.'],
+      ['STEALTH', 'Guards in crew hideouts never look up. Perch on a floodlight mast and string them up one by one.'],
+      ['STEALTH', 'Crates and rooftop machinery block a guard’s view. A guard who spots a downed friend comes looking.'],
+      ['PHOTO MODE', 'Press the photo button anywhere to freeze the action, pose the hero, add filters and frames, and save the shot.'],
+      ['TROPHIES', 'Check your trophy progress in the Journal tab of the Hero menu.'],
     ];
     const tip = tips[Math.floor(Math.random() * tips.length)];
     document.getElementById('load-tip').innerHTML = `<b>TIP · ${tip[0]}</b>${tip[1]}`;
@@ -133,10 +140,13 @@ class Game {
     this.weather = new Weather(this);
     await setLoad(0.85, 'Wiring up the city…');
     this.hud = new HUD(this);
+    this.photo = new PhotoMode(this);
     this.activities = new Activities(this);
     this.minigames = new MiniGames(this);
     this.story = new Story(this);
+    this.hideouts = new Hideouts(this);
     this.progression = new Progression(this);
+    this.trophies = new Trophies(this);
     this.progression.applySuit();
     this.applyStats();
     this.player.bombs = this.player.stats.bombMax;
@@ -193,7 +203,7 @@ class Game {
       el.innerHTML = 'NEW GAME';
       return;
     }
-    const parts = [st.towers / st.towersTotal, st.caches / st.cachesTotal, st.photos / st.photosTotal, st.races / st.racesTotal, st.minis / Math.max(1, st.minisTotal), this.story.save.done.length / 5];
+    const parts = [st.towers / st.towersTotal, st.caches / st.cachesTotal, st.photos / st.photosTotal, st.races / st.racesTotal, st.minis / Math.max(1, st.minisTotal), this.story.save.done.length / 5, this.hideouts.cleared / this.hideouts.sites.length];
     const pct = Math.round((parts.reduce((a, b) => a + b, 0) / parts.length) * 100);
     const next = this.story.next;
     el.innerHTML = `CONTINUE · Level <b>${s.level}</b> · <b>${pct}%</b> complete · ${next ? `Next: <b>${next.title}</b>` : '<b>Story complete</b>'}<div class="pbar"><i style="width:${pct}%"></i></div>`;
@@ -271,7 +281,7 @@ class Game {
 
   // ------------------------------------------------------------- game hooks
   tryInteract() {
-    return this.story.tryInteract() || this.minigames.tryInteract() || this.activities.tryInteract();
+    return this.hideouts.tryTakedown() || this.story.tryInteract() || this.minigames.tryInteract() || this.activities.tryInteract();
   }
   hitstop(t) {
     this.hitstopT = Math.max(this.hitstopT, t);
@@ -285,6 +295,7 @@ class Game {
     if (!quiet) this.hud.style(name, xp);
     this.styleXP += xp * 0.5;
     if (name.startsWith('Perfect')) this.player.focus = Math.min(3, this.player.focus + 0.1);
+    if (name === 'Perfect Dodge') this.trophies?.note('dodges');
     // combo: each move adds points and nudges the multiplier; the chain stays alive while you keep moving
     const c = (this.combo ||= { pts: 0, mult: 1, t: 0, window: this.player.stats.comboWindow, n: 0, last: '' });
     c.pts += xp * 10;
@@ -318,6 +329,23 @@ class Game {
   onCombatHit() {}
   onEnemyDown(e, kind) {
     this.styleXP += kind === 'finisher' ? 25 : 10;
+    if (kind === 'finisher') this.trophies?.note('finishers');
+    this._fightKOs = (this._fightKOs || 0) + 1;
+    // last enemy of a real fight: slow-motion cinematic camera on the final blow
+    const p = this.player.pos;
+    const others = this.combat.enemies.some((o) => o.alive && o !== e && o.state !== 'patrol' && o.pos.distanceTo(p) < 45);
+    const pendingWave = this.hideouts?.sites.some((s) => s.state === 'alarm' && s.waves > 0 && s.center.distanceTo(p) < 150);
+    if (!others && !pendingWave && this._fightKOs >= 3 && e.pos.distanceTo(p) < 12) {
+      this._fightKOs = 0;
+      this.finalHit(e);
+    }
+  }
+  finalHit(e) {
+    this.setSlowmo(0.16, 1.15);
+    this.cam.cine = { t: 0, dur: 1.4, focus: e.chestPos(), side: Math.random() < 0.5 ? 1 : -1 };
+    this.hud.cinematic?.(1.4);
+    this.audio.finalHit?.();
+    this.input.rumble(0.8, 0.6, 260);
   }
   onHeroLanding(pos, impact) {
     if (impact > 12) this.pigeons.scare(pos, 18);
@@ -345,6 +373,8 @@ class Game {
     }, 900);
     this.minigames.onHeroDown();
     this.story.onHeroDown();
+    const hs = this.hideouts.near(this.player.pos, 200);
+    if (hs && hs.state === 'alarm') setTimeout(() => this.hideouts._despawn(hs), 900);
   }
   onLevelUp(level) {
     const prevZips = this.player.stats.zipCharges;
@@ -485,6 +515,16 @@ class Game {
     }
     if (this.mode !== 'play') return;
 
+    // photo mode: frozen world, free camera
+    if (this.photo.open) {
+      this.photo.update(dt, input);
+      this._worldUpdate(0, true);
+      if (this.photo.open) this.photo.applyPost();
+      this.audio.update(dt, { paused: true });
+      this.post.render();
+      this._grabPhoto();
+      return;
+    }
     // hero menu (skills / suits / journal)
     if (this.heroOpen) {
       this.hud.updateHero(dt, input);
@@ -528,20 +568,30 @@ class Game {
     }
     const gdt = dt * ts;
 
-    if (input.pressed('photo')) this.activities.tryPhoto();
+    if (input.pressed('photo') && !this.player.action && this.player.respawnT <= 0) {
+      this.photo.toggle(true);
+      return;
+    }
     if (input.pressed('scan') && !input.held('finisherL')) this.cam.recenter = true;
 
     this._unlockT = (this._unlockT || 0) + dt;
     if (this._unlockT > 2) {
       this._unlockT = 0;
       this.progression.checkUnlocks();
+      this.trophies.check();
     }
+    this.trophies.update(dt);
+    // fight tracking for the final-hit camera
+    if (this.player.inCombat) this._fightT = 0;
+    else if ((this._fightT = (this._fightT || 0) + dt) > 4) this._fightKOs = 0;
     this.player.update(gdt);
     this.combat.update(gdt);
     this.activities.update(gdt);
     this.minigames.update(gdt);
     this.story.update(gdt);
+    this.hideouts.update(gdt);
     this._worldUpdate(gdt, true);
+    this.cam.realDt = dt;
     this.cam.update(Math.max(gdt, dt * 0.35), this.player, input);
     this.hud.update(dt);
     this._updateCombo(dt);
@@ -569,17 +619,21 @@ class Game {
     });
 
     this.post.render();
-    if (this.wantPhoto) {
-      const cb = this.wantPhoto;
-      this.wantPhoto = null;
-      let url = '';
-      try {
-        url = this.renderer.domElement.toDataURL('image/jpeg', 0.8);
-      } catch (e) {
-        url = '';
-      }
-      cb(url);
+    this._grabPhoto();
+  }
+
+  /** Hands the frame just rendered to a pending photo callback (same task, so the canvas still holds it). */
+  _grabPhoto() {
+    if (!this.wantPhoto) return;
+    const cb = this.wantPhoto;
+    this.wantPhoto = null;
+    let url = '';
+    try {
+      url = this.renderer.domElement.toDataURL('image/jpeg', 0.8);
+    } catch (e) {
+      url = '';
     }
+    cb(url, this.renderer.domElement);
   }
 
   _worldUpdate(dt, playing) {

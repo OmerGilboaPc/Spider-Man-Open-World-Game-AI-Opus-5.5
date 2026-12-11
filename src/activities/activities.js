@@ -603,6 +603,8 @@ export class Activities {
     if (mini) return mini;
     const story = this.game.story?.objective();
     if (story) return story;
+    const hide = this.game.hideouts?.objective();
+    if (hide) return hide;
     if (this.crime && !this.crime.done) {
       const c = this.crime;
       if (c.type.id === 'chase' && !c.stopped) return { text: `Catch the getaway car — web it with {strike} or {webShoot} (${c.webs}/3)`, sub: `${Math.round(c.pos.distanceTo(g.player.pos))} m`, target: c.pos };
@@ -637,6 +639,9 @@ export class Activities {
       minisTotal: this.game.minigames?.spots.length || 0,
       helped: s.helped || 0,
       bestCombo: s.bestCombo || 0,
+      hideouts: this.game.hideouts?.cleared || 0,
+      hideoutsTotal: this.game.hideouts?.sites.length || 6,
+      ghosts: this.game.hideouts?.ghosts || 0,
     };
   }
 
@@ -650,6 +655,7 @@ export class Activities {
     if (this.waypoint) icons.push({ x: this.waypoint.x, z: this.waypoint.z, type: 'waypoint' });
     this.game.minigames?.mapIcons(icons);
     this.game.story?.mapIcons(icons);
+    this.game.hideouts?.mapIcons(icons);
     return icons;
   }
 

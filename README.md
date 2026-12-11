@@ -24,13 +24,13 @@ Open the URL Vite prints (usually http://localhost:5173). A gamepad is recommend
 | Point launch to a highlighted perch / slingshot (hold, then release, with no perch highlighted) | LB | Q |
 | Dodge (combat) / dive (in the air) | B | C |
 | Attack combo / air trick | X | Left mouse |
-| Web strike / interact | Y | Right mouse / F |
+| Web strike / interact / stealth takedown | Y | Right mouse / F |
 | Web shooter | RB | R |
 | Web bomb gadget | D-pad right | B |
 | Hero menu (skills, suits, journal) | D-pad left | K |
 | Finisher (1 focus bar) | L3 + R3 | G |
 | Heal (1 focus bar) | D-pad down | H |
-| Photo mode (landmarks) | D-pad up | T |
+| Photo mode | D-pad up | T |
 | Recenter camera | R3 | V |
 | Map | View | M / Tab |
 | Pause | Menu | Esc |
@@ -42,6 +42,20 @@ Open the URL Vite prints (usually http://localhost:5173). A gamepad is recommend
   - Mission types include fights, rooftop jammer hacks, a timed hospital delivery and a drone swarm chase.
   - The finale is a boss fight against **Overclock**, an armoured enforcer with telegraphed ground slams and shield phases powered by his crew.
   - Each mission earns XP and a skill point. Checkpoints restart the current step if you go down.
+- **Crew hideouts:** six rooftop bases run by the Static's crew, one per district, with stealth gameplay.
+  - Guards patrol, sweep their view and build awareness when they see you. Crates and rooftop machinery block their sight lines, and an indicator over each head shows how close they are to spotting you.
+  - **Perch takedowns:** from a floodlight mast or any ledge above them (guards never look up), string a guard up by the ankles.
+  - **Web-strike takedowns:** zip in and web a guard to the floor while they can't see you.
+  - Guards who find a downed friend, or watch a takedown, come looking. They bark what they're thinking.
+  - If you're spotted the alarm sounds and reinforcements drop in. Clear a hideout without being seen for a **Ghost** rating and bonus XP.
+- **Photo mode:** freeze the action anywhere, then orbit and move a free camera around the hero.
+  - Camera: field of view, roll, distance and exposure.
+  - Eight filters: Natural, Noir, Comic (posterised colour, halftone and inked edges), Vintage, Neon Night, Sepia, Cool Steel and Golden Hour. Adjust intensity, vignette, film grain and lens fringe.
+  - Frames: Cinematic, Viewfinder, Polaroid, Comic Panel and a *Harbor Herald* front page, plus a Skyweaver stamp.
+  - Hero poses, turn and any unlocked suit. Scene time of day, weather and crowds.
+  - Shots are saved as PNG files, and a landmark in frame counts for Landmark Photos.
+- **Trophies:** 26 trophies (bronze, silver, gold and a platinum) across exploration, combat, stealth, story and style. They pop up when unlocked, with progress in the Journal.
+- **Final-hit camera:** the last blow of a fight plays in slow motion from a low cinematic angle with letterbox bars.
 - **Hero menu:**
   - **Skills:** a skill tree of 15 skills across Traversal, Combat and Gadgets, such as Momentum, Featherfall, Iron Weave, Evasive, Web Master, Shockweb and Showboat. You earn 1 point per level and 1 per story mission.
   - **Suits:** six suits, each with its own perk, unlocked by levelling, collecting caches, winning golds, stopping crimes and finishing the story. Preview them live on the hero.
@@ -65,7 +79,7 @@ Open the URL Vite prints (usually http://localhost:5173). A gamepad is recommend
 - **Activities:**
   - Comm towers (they reveal the map and unlock fast travel).
   - 36 Signal Caches.
-  - Landmark photos.
+  - Landmark photos (taken in photo mode).
   - 4 Sky Races with medals.
   - Random crimes: street brawls, robberies, rooftop deals and car chases.
   - 12 challenges across the districts, each with gold, silver and bronze medals:

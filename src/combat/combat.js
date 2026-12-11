@@ -7,6 +7,12 @@ const _v = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
 const _v3 = new THREE.Vector3();
 let enemySeed = 1;
+// strung-up guard: arms dangling, legs together
+const HUNG_POSE = {
+  spine: [0.05, 0, 0], chest: [0.05, 0, 0], neck: [0.1, 0, 0], head: [0.2, 0, 0],
+  shL: [-0.2, 0, 2.8], shR: [-0.2, 0, -2.8], elL: [-0.2, 0, 0], elR: [-0.2, 0, 0],
+  thL: [0, 0, 0.03], thR: [0, 0, -0.03], knL: [0.05, 0, 0], knR: [0.05, 0, 0], hipsY: 0,
+};
 
 class Enemy {
   constructor(game, pos, type, opts = {}) {
@@ -184,6 +190,7 @@ export class Combat {
     dome.position.copy(pos);
     game.scene.add(dome);
     this.blasts.push({ mesh: dome, t: 0, R });
+    game.trophies?.note('maxBomb', n);
     if (n >= 2) game.onStyle?.(n >= 4 ? 'Web Bomb ×' + n : 'Web Bomb', 4 + n * 3);
     else if (n === 1) game.onStyle?.('Web Bomb', 4, true);
     return n;
@@ -390,7 +397,7 @@ export class Combat {
       const dy = toP.y;
       toP.y = 0;
       const dist = toP.length();
-      if (e.alive && dist < 30 && Math.abs(dy) < 15) {
+      if (e.alive && e.state !== 'patrol' && dist < 30 && Math.abs(dy) < 15) {
         activeNear++;
         focus.add(e.pos);
       }
@@ -411,6 +418,22 @@ export class Combat {
         if (e.hasToken && e.state !== 'attack') this._releaseToken(e);
       }
       switch (e.state) {
+        case 'patrol': {
+          // stealth guard in a crew hideout (AI lives in Hideouts)
+          pose = game.hideouts.updateGuard(e, dt);
+          if (e.state === 'patrol' && e.webbedT > 0) e.vel.set(0, 0, 0);
+          break;
+        }
+        case 'takedown': {
+          pose = Poses.hurt(e.t);
+          rate = 20;
+          break;
+        }
+        case 'hung': {
+          pose = HUNG_POSE;
+          e.vel.set(0, 0, 0);
+          break;
+        }
         case 'idle': {
           pose = Poses.idle(e.animT);
           if (dist < 45 && Math.abs(dy) < 15) e.state = 'approach';
@@ -610,7 +633,9 @@ export class Combat {
         if (m === px1) e.pos.x -= px1; else if (m === px2) e.pos.x += px2; else if (m === pz1) e.pos.z -= pz1; else e.pos.z += pz2;
       });
       const gy = city.groundHeight(e.pos.x, e.pos.z, e.pos.y + 0.6);
-      if (e.state !== 'air' && e.state !== 'down') e.pos.y = gy;
+      if (e.state === 'hung' || e.state === 'takedown') {
+        // held by a web line
+      } else if (e.state !== 'air' && e.state !== 'down') e.pos.y = gy;
       else if (e.pos.y < gy) e.pos.y = gy;
       if (e.pos.y < -50) {
         e.alive = false;
@@ -634,6 +659,20 @@ export class Combat {
         r.root.rotation.set(0, e.yaw, 0);
         r.body.rotation.x = damp(r.body.rotation.x, -Math.PI / 2, 10, dt);
         r.body.position.y = damp(r.body.position.y, 0.25, 10, dt);
+        if (e.webbedT > 0) {
+          // cocoon lies with the body, webbed to the floor
+          e.cocoon.rotation.x = -Math.PI / 2;
+          e.cocoon.position.set(0, 0.32, -0.75);
+        }
+      } else if (e.state === 'hung') {
+        // strung up by the ankles
+        r.root.rotation.set(Math.PI, e.yaw, r.root.rotation.z);
+        r.body.rotation.x = 0;
+        r.body.position.y = 0;
+        // cocoon binds the legs and hips; torso and arms dangle free
+        e.cocoon.rotation.x = 0;
+        e.cocoon.position.set(0, 0.62, 0);
+        e.cocoon.scale.set(0.72, 1.2, 0.72);
       } else if (e.state === 'air') {
         r.root.rotation.set(0, e.yaw, 0);
         r.body.rotation.x = damp(r.body.rotation.x, -0.9, 6, dt);

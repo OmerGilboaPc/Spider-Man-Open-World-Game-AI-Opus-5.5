@@ -35,6 +35,16 @@ export class HUD {
     this.ebarRoot = $('ebars');
     this.ebars = [];
     this.dmgNums = [];
+    // stealth: awareness indicators over guards, the takedown marker and floating barks
+    this.stealthRoot = document.createElement('div');
+    this.stealthRoot.id = 'stealth-layer';
+    this.root.appendChild(this.stealthRoot);
+    this.awPool = [];
+    this.tdMark = document.createElement('div');
+    this.tdMark.className = 'td-mark';
+    this.tdMark.innerHTML = '<i></i><b></b>';
+    this.stealthRoot.appendChild(this.tdMark);
+    this.barkEls = [];
     this.compass = $('compass');
     this.cctx = this.compass.getContext('2d');
     this.minimap = $('minimap');
@@ -160,6 +170,8 @@ export class HUD {
     if (player.focus >= 1 && player.inCombat) prompts.push(`${input.glyph('finisherL')} Finisher`);
     if (player.focus >= 1 && player.hp < player.maxHp * 0.6) prompts.push(`${input.glyph('heal')} Heal`);
     if (act.chaseTargetNear(player.pos, 30)) prompts.push(`${input.glyph('strike')} Web the car`);
+    const td = game.hideouts?.takedown;
+    if (td) prompts.unshift(`${input.glyph('strike')} ${td.kind === 'perch' ? 'Perch Takedown' : 'Web-Strike Takedown'}`);
     const ph = prompts.join('<span class="sep"></span>');
     if (ph !== this._lastPrompts) {
       this.el.prompts.innerHTML = ph;
@@ -227,6 +239,7 @@ export class HUD {
     this._drawMinimap();
     this._drawCompass(obj);
     this._updateEnemyBars();
+    this._updateStealth(dt);
     this._updateDamageNumbers(dt);
     if (this.hitT > 0 && (this.hitT -= dt) <= 0) this.el.reticle.classList.remove('hit');
     if (this.cardT > 0 && (this.cardT -= dt) <= 0) $('mission-card').classList.remove('show');
@@ -278,6 +291,98 @@ export class HUD {
       const tag = e.webbedT > 0 ? 'WEBBED' : e.type === 'brute' ? 'BRUTE' : e.type === 'gun' ? 'GUNNER' : '';
       if (b.tag.textContent !== tag) b.tag.textContent = tag;
     });
+  }
+  _updateStealth(dt) {
+    const game = this.game;
+    const H = game.hideouts;
+    const cam = game.camera.position;
+    const list = [];
+    if (H) for (const site of H.sites) {
+      if (site.state !== 'stealth') continue;
+      for (const e of site.guards) if (e.alive && e.guard && e.pos.distanceToSquared(cam) < 55 * 55) list.push(e);
+    }
+    while (this.awPool.length < list.length) {
+      const d = document.createElement('div');
+      d.className = 'aw';
+      d.innerHTML = '<i></i><b></b>';
+      this.stealthRoot.appendChild(d);
+      this.awPool.push({ el: d, glyph: d.children[1] });
+    }
+    const v = new THREE.Vector3();
+    this.awPool.forEach((a, i) => {
+      const e = list[i];
+      if (!e) {
+        a.el.style.display = 'none';
+        return;
+      }
+      v.copy(e.pos).setY(e.pos.y + 2.35 * e.scale);
+      const sp = this._project(v);
+      if (!sp) {
+        a.el.style.display = 'none';
+        return;
+      }
+      const aw = e.state === 'patrol' ? clamp(e.guard.aware, 0, 1) : 1;
+      const cls = `aw ${aw >= 1 ? 'alert' : aw > 0.3 ? 'sus' : aw > 0.02 ? 'notice' : 'calm'}`;
+      if (a.el.className !== cls) a.el.className = cls;
+      a.el.style.display = 'block';
+      a.el.style.transform = `translate(${sp[0]}px, ${sp[1]}px) translate(-50%, -50%)`;
+      a.el.style.setProperty('--a', aw.toFixed(3));
+      const g = aw >= 1 ? '!' : aw > 0.3 ? '?' : '';
+      if (a.glyph.textContent !== g) a.glyph.textContent = g;
+    });
+    // takedown target marker
+    const td = H?.takedown;
+    if (td) {
+      v.copy(td.e.pos).setY(td.e.pos.y + 1.3 * td.e.scale);
+      const sp = this._project(v);
+      if (sp) {
+        this.tdMark.style.display = 'block';
+        this.tdMark.style.transform = `translate(${sp[0]}px, ${sp[1]}px) translate(-50%, -50%)`;
+        const label = `${this.game.input.glyph('strike')} ${td.kind === 'perch' ? 'PERCH' : 'STRIKE'}`;
+        if (this._tdLabel !== label) this.tdMark.children[1].innerHTML = this._tdLabel = label;
+      } else this.tdMark.style.display = 'none';
+    } else this.tdMark.style.display = 'none';
+    // barks
+    for (let i = this.barkEls.length - 1; i >= 0; i--) {
+      const b = this.barkEls[i];
+      b.t += dt;
+      if (b.t > 2.6 || !b.e.rig.root.parent) {
+        b.el.remove();
+        this.barkEls.splice(i, 1);
+        continue;
+      }
+      v.copy(b.e.pos).setY(b.e.pos.y + (b.e.state === 'hung' ? -2.4 : 2.9 * b.e.scale));
+      const sp = this._project(v);
+      if (!sp || b.e.pos.distanceTo(cam) > 60) {
+        b.el.style.display = 'none';
+        continue;
+      }
+      b.el.style.display = 'block';
+      b.el.style.opacity = String(Math.min(1, (2.6 - b.t) * 3));
+      b.el.style.transform = `translate(${sp[0]}px, ${sp[1] - b.t * 6}px) translate(-50%, -100%)`;
+    }
+  }
+  /** Letterbox bars for a cinematic moment. */
+  cinematic(dur) {
+    if (!this.cineEl) {
+      this.cineEl = document.createElement('div');
+      this.cineEl.id = 'cine-bars';
+      this.cineEl.innerHTML = '<i></i><i></i>';
+      this.root.appendChild(this.cineEl);
+    }
+    this.cineEl.classList.add('on');
+    clearTimeout(this._cineTO);
+    this._cineTO = setTimeout(() => this.cineEl.classList.remove('on'), dur * 1000 - 250);
+  }
+  /** Speech bubble over an enemy's head. */
+  bark(e, text, kind = '') {
+    if (!this.subsOn) return;
+    for (const b of this.barkEls) if (b.e === e) b.t = 99;
+    const d = document.createElement('div');
+    d.className = `bark ${kind}`;
+    d.textContent = text;
+    this.stealthRoot.appendChild(d);
+    this.barkEls.push({ el: d, e, t: 0 });
   }
   damageNumber(e, dmg, kind) {
     if (this.minimal) return;
@@ -507,6 +612,24 @@ export class HUD {
         g.fillText('M', 0, s * 0.05);
         break;
       }
+      case 'hideout': {
+        // crew hideout: violet hexagon with a crossed-out eye once cleared
+        g.fillStyle = extra.got ? 'rgba(40,30,60,0.85)' : 'rgba(30,10,50,0.92)';
+        g.strokeStyle = extra.got ? (extra.ghost ? '#ffd23a' : '#9aa3ab') : '#b070ff';
+        g.lineWidth = 2;
+        g.beginPath();
+        for (let k = 0; k < 6; k++) {
+          const a = (k / 6) * Math.PI * 2 + Math.PI / 6;
+          g[k ? 'lineTo' : 'moveTo'](Math.cos(a) * s, Math.sin(a) * s);
+        }
+        g.closePath(); g.fill(); g.stroke();
+        g.strokeStyle = extra.got ? '#9aa3ab' : '#e0c8ff';
+        g.lineWidth = 1.5;
+        g.beginPath(); g.ellipse(0, 0, s * 0.55, s * 0.32, 0, 0, Math.PI * 2); g.stroke();
+        g.fillStyle = g.strokeStyle;
+        g.beginPath(); g.arc(0, 0, s * 0.16, 0, Math.PI * 2); g.fill();
+        break;
+      }
       case 'waypoint':
         g.fillStyle = '#5ab8ff';
         g.beginPath(); g.moveTo(0, s); g.lineTo(s * 0.7, -s * 0.3); g.arc(0, -s * 0.4, s * 0.7, 0, Math.PI, true); g.closePath(); g.fill();
@@ -594,6 +717,8 @@ export class HUD {
       <div><b>${st.races}/${st.racesTotal}</b> Sky Races</div>
       <div><b>${st.crimes}</b> Crimes Stopped</div>
       <div><b>${st.minis}/${st.minisTotal}</b> Challenges</div>
+      <div><b>${st.hideouts}/${st.hideoutsTotal}</b> Crew Hideouts</div>
+      <div><b>${this.game.trophies?.count || 0}</b> Trophies</div>
       <div><b>${st.helped}</b> Citizens Helped</div>
       <div><b>${st.bestCombo.toLocaleString()}</b> Best Style Combo</div>`;
   }
@@ -893,6 +1018,11 @@ export class HUD {
       items.push({ header: 'STORY · THE STATIC' });
       for (const m of story) items.push(m);
     }
+    const hide = g.hideouts?.journal?.() || [];
+    if (hide.length) {
+      items.push({ header: 'CREW HIDEOUTS' });
+      for (const h of hide) items.push(h);
+    }
     items.push({ header: 'CHALLENGES' });
     for (const sp of g.minigames.spots) {
       const rec = g.activities.save.mini?.[sp.id];
@@ -904,9 +1034,15 @@ export class HUD {
     items.push({ label: 'Signal Caches', right: `${st.caches}/${st.cachesTotal}`, desc: 'Hidden data caches across the city.' });
     items.push({ label: 'Landmarks Photographed', right: `${st.photos}/${st.photosTotal}`, desc: 'Take photos of New Harbor’s landmarks.' });
     items.push({ label: 'Sky Races', right: `${st.races}/${st.racesTotal}`, desc: 'Checkpoint races through the skyline.' });
+    items.push({ label: 'Hideouts Cleared', right: `${st.hideouts}/${st.hideoutsTotal}`, desc: `Crew bases taken down (${st.ghosts} without raising the alarm).` });
     items.push({ label: 'Crimes Stopped', right: `${st.crimes}`, desc: 'Respond to police scanner alerts.' });
     items.push({ label: 'Citizens Helped', right: `${st.helped}`, desc: 'Answer requests and rescues.' });
     items.push({ label: 'Best Style Combo', right: st.bestCombo.toLocaleString(), desc: 'Chain moves without touching the ground.' });
+    const tro = g.trophies?.journal?.() || [];
+    if (tro.length) {
+      items.push({ header: `TROPHIES · ${g.trophies.count}/${tro.length}` });
+      for (const t of tro) items.push(t);
+    }
     return items;
   }
 
@@ -982,7 +1118,7 @@ export class HUD {
       ['dodge', 'Dodge (combat) · Dive (air)'], ['attack', 'Attack combo · air trick'], ['strike', 'Web strike · interact'],
       ['webShoot', 'Web shooter (3 hits webs enemies up)'], ['gadget', 'Web bomb: webs up every enemy in the blast'], ['finisherL', 'Finisher (1 focus bar)'], ['heal', 'Heal (1 focus bar)'],
       ['menu', 'Hero menu: skills, suits, journal'],
-      ['photo', 'Photo (landmarks)'], ['scan', 'Recenter camera'], ['map', 'Map'], ['pause', 'Pause'],
+      ['photo', 'Photo mode'], ['scan', 'Recenter camera'], ['map', 'Map'], ['pause', 'Pause'],
     ];
     return rows.map(([a, t]) => `<div>${i.glyph(a)}<span>${t}</span></div>`).join('');
   }
@@ -1053,6 +1189,12 @@ export class HUD {
     this.flowT = 1.6;
   }
   levelUp(level, perks) {
+    // never stack on top of a banner: show it once the banner has gone
+    if (this.bannerT > 0.3) {
+      clearTimeout(this._lvlTO);
+      this._lvlTO = setTimeout(() => this.levelUp(level, perks), (this.bannerT - 0.2) * 1000);
+      return;
+    }
     this.el.levelUp.innerHTML = `<small>LEVEL UP</small><b>${level}</b><span>${perks}</span>`;
     this.el.levelUp.classList.add('show');
     this.levelT = 3.5;

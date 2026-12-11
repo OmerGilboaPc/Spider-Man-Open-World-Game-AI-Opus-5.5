@@ -228,6 +228,41 @@ export class Audio {
     this._noiseBurst({ dur: 1.4, type: 'lowpass', freq: 900, freqEnd: 150, q: 0.4, gain: g * 0.6, attack: 0.02 });
     this._tone({ type: 'sine', f0: 55, f1: 32, dur: 2.2, gain: g * 0.5, attack: 0.05 });
   }
+  /** Hideout alarm: a rising two-tone klaxon. */
+  alarm() {
+    for (let i = 0; i < 4; i++) {
+      this._tone({ type: 'sawtooth', f0: 520, f1: 780, dur: 0.32, gain: 0.05, delay: i * 0.4 });
+      this._tone({ type: 'square', f0: 260, f1: 390, dur: 0.32, gain: 0.025, delay: i * 0.4 });
+    }
+  }
+  /** A guard notices something: a tense rising sting. */
+  suspicious() {
+    this._tone({ type: 'triangle', f0: 600, f1: 1250, dur: 0.35, gain: 0.07 });
+    this._tone({ type: 'sine', f0: 1800, dur: 0.12, gain: 0.04, delay: 0.3 });
+  }
+  /** Silent takedown: muffled thump and a web cinch. */
+  takedown() {
+    this._tone({ type: 'sine', f0: 120, f1: 40, dur: 0.25, gain: 0.45 });
+    this._noiseBurst({ dur: 0.22, type: 'bandpass', freq: 2600, freqEnd: 900, q: 1.4, gain: 0.25, attack: 0.02 });
+    this._tone({ type: 'triangle', f0: 880, f1: 1320, dur: 0.14, gain: 0.05, delay: 0.12 });
+  }
+  /** Final blow of a fight: sub boom with a reversed swell. */
+  finalHit() {
+    this._tone({ type: 'sine', f0: 70, f1: 30, dur: 1.1, gain: 0.6, attack: 0.01 });
+    this._noiseBurst({ dur: 0.7, type: 'lowpass', freq: 600, freqEnd: 120, gain: 0.4, attack: 0.01 });
+    this._noiseBurst({ dur: 0.5, type: 'bandpass', freq: 400, freqEnd: 2400, q: 0.8, gain: 0.15, attack: 0.4 });
+  }
+  /** Trophy unlocked chime. */
+  trophy() {
+    [0, 7, 12].forEach((n, i) => this._tone({ type: 'sine', f0: 784 * Math.pow(2, n / 12), dur: 0.45, gain: 0.1, delay: i * 0.09 }));
+    this._tone({ type: 'triangle', f0: 1568, dur: 0.6, gain: 0.05, delay: 0.27 });
+  }
+  /** Camera shutter for photo mode. */
+  shutter() {
+    this._noiseBurst({ dur: 0.04, type: 'highpass', freq: 4000, gain: 0.45 });
+    this._noiseBurst({ dur: 0.06, type: 'bandpass', freq: 1800, gain: 0.35, attack: 0.002 });
+    this._tone({ type: 'square', f0: 2200, dur: 0.02, gain: 0.03, delay: 0.07 });
+  }
   bossSlam() {
     this._tone({ type: 'sine', f0: 90, f1: 28, dur: 0.6, gain: 0.7 });
     this._noiseBurst({ dur: 0.5, type: 'lowpass', freq: 1400, freqEnd: 200, gain: 0.6 });

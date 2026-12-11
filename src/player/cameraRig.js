@@ -125,8 +125,38 @@ export class CameraRig {
     const rumble = clamp((speed - 35) / 40, 0, 1) * 0.04;
     if (rumble > 0) camPos.y += Math.sin(this.shakeT * 70) * rumble;
 
-    this.camera.position.copy(camPos);
     const lookAt = new THREE.Vector3(pivot.x + fx * 4, pivot.y + lerp(0.2, -1.2, clamp(this.pitch, 0, 1)) * 0.4, pivot.z + fz * 4);
+    // final-hit cinematic: a low side-on shot that slowly orbits the hero and the last enemy
+    const c = this.cine;
+    if (c) {
+      c.t += this.realDt || dt;
+      const k = c.t / c.dur;
+      if (k >= 1) this.cine = null;
+      else {
+        const w = Math.min(1, c.t / 0.12) * Math.min(1, (1 - k) / 0.25);
+        const ww = w * w * (3 - 2 * w);
+        const mid = new THREE.Vector3().addVectors(player.pos, c.focus).multiplyScalar(0.5);
+        mid.y = Math.max(player.pos.y + 1.0, c.focus.y - 0.2);
+        const ax = new THREE.Vector3().subVectors(c.focus, player.pos).setY(0);
+        if (ax.lengthSq() < 0.01) ax.set(fx, 0, fz);
+        ax.normalize();
+        const ang = c.side * (1.25 + k * 0.5);
+        const ca = Math.cos(ang), sa = Math.sin(ang);
+        const dir = new THREE.Vector3(ax.x * ca - ax.z * sa, 0, ax.x * sa + ax.z * ca);
+        const cineD = 4.4 + k * 0.9;
+        let cpos = mid.clone().addScaledVector(dir, cineD);
+        cpos.y = mid.y + 0.15 + k * 0.5;
+        const toC = new THREE.Vector3().subVectors(cpos, mid);
+        const L = toC.length();
+        const h2 = this.city.raycast(mid, toC.divideScalar(L), L + 0.3);
+        if (h2) cpos = mid.clone().addScaledVector(toC, Math.max(0.8, h2.t - 0.3));
+        camPos.lerp(cpos, ww);
+        lookAt.lerp(mid, ww);
+        this.camera.fov = lerp(this.camera.fov, 50, ww);
+        this.camera.updateProjectionMatrix();
+      }
+    }
+    this.camera.position.copy(camPos);
     this.camera.lookAt(lookAt);
   }
 }

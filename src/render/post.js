@@ -2,7 +2,7 @@ import * as THREE from 'three/webgpu';
 import {
   Fn, pass, mrt, output, diffuseColor, normalView, packNormalToRGB, unpackRGBToNormal, metalness, roughness, velocity, vec2, vec3, vec4,
   float, uniform, screenUV, screenCoordinate, sample, smoothstep, mix, dot, clamp, max, pow, exp, abs, length, step, fract,
-  acesFilmicToneMapping, sRGBTransferOETF, luminance, blendColor, convertToTexture,
+  acesFilmicToneMapping, sRGBTransferOETF, luminance, blendColor, convertToTexture, If, floor, sqrt,
 } from 'three/tsl';
 import { ssgi } from 'three/examples/jsm/tsl/display/SSGINode.js';
 import { ssr } from 'three/examples/jsm/tsl/display/SSRNode.js';
@@ -68,6 +68,9 @@ export class FramePipeline {
       res: uniform(new THREE.Vector2(1, 1)),
       bloomStrength: uniform(0.2),
       bloomThreshold: uniform(1.2),
+      // photo mode filter (0 = none) and its strength
+      pfMode: uniform(0),
+      pfAmt: uniform(1),
     };
     this.pipeline = new THREE.RenderPipeline(renderer);
     this.pipeline.outputColorTransform = false; // tone mapping and sRGB happen in the grade
@@ -189,6 +192,13 @@ export class FramePipeline {
     }
   }
 
+  /** Marks transparent materials added after the graph was built (they must not overwrite the G-buffer). */
+  protect(root) {
+    const s = this.settings;
+    if (!s) return;
+    protectGBuffer(root, !!(s.gi || s.ao || s.ssr || s.taa));
+  }
+
   setBloom(strength, threshold) {
     this.u.bloomStrength.value = strength;
     this.u.bloomThreshold.value = threshold;
@@ -268,6 +278,48 @@ function finalGrade(tex, depth, u) {
     const l = dot(tm, vec3(0.2126, 0.7152, 0.0722));
     tm.assign(mix(vec3(l), tm, u.sat.mul(u.desat.oneMinus())));
     tm.assign(mix(tm, tm.mul(vec3(0.85, 0.95, 1.1)), u.desat.mul(0.6)));
+    // photo mode filters
+    If(u.pfMode.greaterThan(0.5), () => {
+      const Y = dot(tm, vec3(0.2126, 0.7152, 0.0722));
+      const f = vec3(tm).toVar();
+      If(u.pfMode.lessThan(1.5), () => {
+        // Noir: high-contrast black and white with a cool sheen
+        const c = smoothstep(0.06, 0.9, Y);
+        f.assign(vec3(c.mul(c).mul(float(3.0).sub(c.mul(2.0)))).mul(vec3(0.97, 1.0, 1.04)));
+      }).ElseIf(u.pfMode.lessThan(2.5), () => {
+        // Comic: posterised colour, halftone dots in the shadows and inked edges
+        const sat = mix(vec3(Y), tm, 1.45);
+        const post = floor(clamp(sat, 0.0, 1.0).mul(4.0).add(0.5)).div(4.0);
+        const p = screenCoordinate.xy.div(max(u.res.y.div(1080.0), 0.5));
+        const rot = vec2(p.x.add(p.y), p.y.sub(p.x)).mul(0.7071).div(7.0);
+        const cell = fract(rot).sub(0.5);
+        const dotR = sqrt(clamp(float(0.62).sub(Y), 0.0, 1.0)).mul(0.62);
+        const ink = smoothstep(dotR, dotR.sub(0.08), length(cell));
+        const lc = max(dot(c0, LW), 1e-3);
+        const edge = smoothstep(0.35, 0.8, abs(lc.mul(4.0).sub(dot(n, LW))).div(lc.add(0.08)));
+        f.assign(mix(mix(post, post.mul(0.25), ink.mul(0.85)), vec3(0.04, 0.03, 0.05), edge));
+      }).ElseIf(u.pfMode.lessThan(3.5), () => {
+        // Vintage: faded blacks, warm mids, soft greens
+        const v = mix(vec3(Y), tm, 0.6).mul(vec3(1.06, 0.98, 0.84)).mul(0.88).add(vec3(0.09, 0.07, 0.06));
+        f.assign(v);
+      }).ElseIf(u.pfMode.lessThan(4.5), () => {
+        // Neon Night: saturated magenta/cyan split toning
+        const sh = vec3(0.1, 0.9, 1.0), hi = vec3(1.0, 0.3, 0.85);
+        const tone = mix(sh, hi, smoothstep(0.15, 0.75, Y));
+        f.assign(mix(vec3(Y), tm, 1.6).mul(0.75).add(tone.mul(Y).mul(0.45)));
+      }).ElseIf(u.pfMode.lessThan(5.5), () => {
+        // Sepia
+        f.assign(vec3(Y).mul(vec3(1.12, 0.93, 0.68)).add(vec3(0.03, 0.02, 0.0)));
+      }).ElseIf(u.pfMode.lessThan(6.5), () => {
+        // Cool Steel: desaturated teal, crushed contrast
+        const c = mix(vec3(Y), tm, 0.35).mul(vec3(0.85, 1.0, 1.08));
+        f.assign(c.sub(0.5).mul(1.15).add(0.5));
+      }).Else(() => {
+        // Golden Hour: warm, lifted, glowing highlights
+        f.assign(tm.mul(vec3(1.12, 1.0, 0.8)).add(vec3(0.06, 0.035, 0.0)).add(smoothstep(0.6, 1.0, Y).mul(vec3(0.08, 0.05, 0.0))));
+      });
+      tm.assign(mix(tm, clamp(f, 0.0, 1.0), u.pfAmt));
+    });
     // vignette
     tm.mulAssign(mix(float(1.0), smoothstep(1.05, 0.25, r.mul(0.92)), u.vignette));
     // grain

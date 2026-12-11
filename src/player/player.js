@@ -1176,6 +1176,8 @@ export class Player {
         this.action = null;
         this.setState('air');
       }
+    } else if (a.type === 'takedown') {
+      this.game.hideouts.updateTakedown(this, a, dt);
     } else if (a.type === 'hurt') {
       this.vel.y -= G * dt;
       const r = this._move(dt);
@@ -1238,6 +1240,15 @@ export class Player {
       pose = Poses.flyKick();
       rate = 20;
       fwd.subVectors(a.target.pos, this.pos).normalize();
+    } else if (a && a.type === 'takedown') {
+      if (a.kind === 'perch') {
+        pose = this.state === 'perch' ? Poses.perch(this.animT) : Poses.jump();
+        rig.setAim('R', _v.subVectors(a.target.chestPos(_v2), this.pos).normalize(), 1);
+      } else pose = a.t < 0.5 ? Poses.flyKick() : Poses.punch(3, 0.6);
+      rate = 20;
+      fwd.subVectors(a.target.pos, this.pos).setY(0);
+      if (fwd.lengthSq() < 0.01) fwd.set(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+      fwd.normalize();
     } else if (a && a.type === 'finisher') {
       pose = a.t < 0.5 ? Poses.jump() : Poses.punch(3, (a.t - 0.5) * 3);
       rate = 20;
