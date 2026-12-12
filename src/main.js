@@ -134,6 +134,18 @@ class Game {
     }
     const sp = start ? new THREE.Vector3(start.cx, start.h + 0.5, start.cz) : new THREE.Vector3(0, 60, 0);
     sp.y = this.city.groundHeight(sp.x, sp.z, sp.y + 30);
+    if (start && sp.y > start.h + 0.5) {
+      // roof furniture at the centre (planters, units): step to clear deck nearby
+      search: for (let r = 2; r <= 12; r += 2)
+        for (let a = 0; a < 8; a++) {
+          const x = start.cx + Math.cos((a / 8) * Math.PI * 2) * r, z = start.cz + Math.sin((a / 8) * Math.PI * 2) * r;
+          const y = this.city.groundHeight(x, z, start.h + 30);
+          if (y <= start.h + 0.5) {
+            sp.set(x, y, z);
+            break search;
+          }
+        }
+    }
     this.startPos = sp;
 
     await setLoad(0.62, 'Suiting up…');
