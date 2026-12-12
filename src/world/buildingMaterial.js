@@ -227,7 +227,7 @@ export function createBuildingMaterial() {
     }).ElseIf(N.y.lessThan(-0.5), () => {
       albedo.assign(base.mul(0.5));
     }).ElseIf(isPhoto, () => {
-      photoFacade(S, { W, N, T, BS, rd, V, uf, wFace, floorH, type, seed, yIn, yTop, onGroundF, bnoise, albedo });
+      photoFacade(S, { W, N, T, BS, base, rd, V, uf, wFace, floorH, type, seed, yIn, yTop, onGroundF, bnoise, albedo });
     }).Else(() => {
       proceduralFacade(S, {
         W, N, T, BS, base, rd, V, uf, wFace, edgeD, faceSeed, floorH, colW, type, seed, yIn, yTop, onGround, onGroundF, bnoise, store, albedo,
@@ -290,6 +290,10 @@ function photoFacade(S, P) {
   const soot = onGroundF.mul(smoothstep(4.7, 12.0, W.y).oneMinus()).mul(0.25).add(smoothstep(0.0, 3.0, yTop).oneMinus().mul(0.18));
   c.mulAssign(mix(float(1.0), tone.mul(streakT.mul(0.2).oneMinus()).mul(soot.oneMinus()), glassM.oneMinus()));
   c.mulAssign(fract(seed.mul(5.7)).mul(0.3).add(0.85).mul(0.5).add(0.5)); // per-building variation
+  // hue from the building's palette colour: cream limestone, red brick, cool grey concrete...
+  const bl = max(dot(P.base, vec3(0.3, 0.59, 0.11)), 0.02);
+  const hueT = clamp(P.base.div(bl), 0.55, 1.6);
+  c.assign(mix(c, c.mul(hueT), glassM.oneMinus().mul(0.42)));
   // tangent-space normal: T = along the face, up = +Y
   const txy = tN.rg.mul(2.0).sub(1.0).mul(1.4);
   const tz = sqrt(max(0.05, dot(txy, txy).oneMinus()));
@@ -420,6 +424,9 @@ function proceduralFacade(S, P) {
 
   // ---------------------------------------------------------------- wall surface
   const wall = vec3(base).toVar();
+  If(store.and(P.type.greaterThan(9.5)), () => {
+    wall.assign(mix(base, vec3(0.5, 0.48, 0.45), 0.45));
+  });
   const wallRough = float(0.88).toVar();
   const wN = vec3(N).toVar();
   If(isBrick, () => {
@@ -441,12 +448,14 @@ function proceduralFacade(S, P) {
     wallRough.assign(0.8);
   }).ElseIf(isStone.or(isPlain), () => {
     // dressed stone / precast panels
+    // ashlar courses: joints follow the window bays so narrow piers never zig-zag
     const yc = W.y.div(0.75);
     const jy = band(fract(yc), 0.03, 1.0, fwidth(yc).add(0.01)).oneMinus();
-    const jx = band(fract(uf.div(1.5).add(floor(yc).mul(0.5))), 0.015, 1.0, fwidth(uf.div(1.5)).add(0.01)).oneMinus();
-    const jfar = smoothstep(0.08, 0.3, fwidth(yc));
-    wall.mulAssign(mix(max(jx, jy).mul(0.14), float(0.0), jfar).oneMinus());
-    wall.mulAssign(hash21(vec2(floor(uf.div(1.5).add(floor(yc).mul(0.5))), floor(yc)).add(seed)).mul(0.14).add(0.93));
+    const bayU = uf.div(cw);
+    const jx = band(fract(bayU.add(0.5)), 0.006, 1.0, fwidth(bayU).add(0.004)).oneMinus();
+    const jfar = smoothstep(0.05, 0.18, fwidth(yc));
+    wall.mulAssign(mix(max(jx, jy).mul(0.12), float(0.0), jfar).oneMinus());
+    wall.mulAssign(mix(hash21(vec2(floor(bayU.add(0.5)), floor(yc)).add(seed)).mul(0.1).add(0.95), float(1.0), jfar));
   }).ElseIf(isInd, () => {
     // corrugated cladding above a masonry base
     const rib = sin(uf.mul(6.2831 / 0.2));

@@ -256,14 +256,15 @@ function capMaterial(kind) {
     // glass: tinted, mirror-like, with a lit mullion grid at night
     const tint = attribute('color', 'vec3');
     const gx = fract(W.x.div(1.8)), gz = fract(W.z.div(1.8)), gy = fract(W.y.div(2.2));
-    const fw = 0.04;
+    const fw = 0.07;
     const lineX = band(gx, 0.0, fw, 0.01).mul(select(abs(N.x).lessThan(0.9), float(1.0), float(0.0)));
     const lineZ = band(gz, 0.0, fw, 0.01).mul(select(abs(N.z).lessThan(0.9), float(1.0), float(0.0)));
     const lineY = band(gy, 0.0, fw * 1.2, 0.01);
     const grid = min(float(1.0), lineX.add(lineZ).add(lineY));
-    mat.colorNode = mix(tint.mul(0.9), vec3(0.15, 0.16, 0.17), grid);
-    mat.roughnessNode = mix(float(0.06), float(0.4), grid);
-    mat.metalnessNode = mix(float(0.85), float(0.6), grid);
+    const pane = hash21(floor(vec2(W.x.add(W.z).div(1.8), W.y.div(2.2)))).mul(0.25).add(0.85);
+    mat.colorNode = mix(tint.mul(0.42).mul(pane), vec3(0.09, 0.1, 0.11), grid);
+    mat.roughnessNode = mix(float(0.05), float(0.45), grid);
+    mat.metalnessNode = mix(float(0.55), float(0.7), grid);
     mat.emissiveNode = vec3(0.75, 0.88, 1.0).mul(grid).mul(U.uNight).mul(1.6).add(tint.mul(0.05).mul(U.uNight));
   }
   return mat;

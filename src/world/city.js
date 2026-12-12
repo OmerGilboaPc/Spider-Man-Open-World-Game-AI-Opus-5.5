@@ -317,7 +317,8 @@ export class City {
     }
     if (L && r1 < 0.88) {
       st.style = [3.55 + r3 * 0.35, st.style[1], 10 + L[Math.floor(r2 * L.length)], sd];
-      st.color = PODIUM[Math.floor(r3 * PODIUM.length)];
+      // the kind's palette colour tints the scan (and the storefront walls below it)
+      st.color = r3 < 0.3 ? PODIUM[Math.floor(r3 * 3.33 * PODIUM.length)] : st.color;
     }
     return st;
   }
@@ -468,6 +469,7 @@ export class City {
     // local generator for architectural variety: leaves the city-wide random sequence untouched
     const lr = mulberry32((Math.floor(lot.x0 * 7.31) * 73856093) ^ (Math.floor(lot.z0 * 5.17) * 19349663) ^ 0x5bd1e995);
     let top;
+    let capped = false; // a pitched or slanted cap covers the roof: not a place for rooftop gameplay
     const tiers = [];
     if (h > 75 && !rowHouse && W > 20 && D > 20) {
       // podium + tower + optional setbacks
@@ -502,7 +504,9 @@ export class City {
         if (cx1 - cx0 > 6 && cz1 - cz0 > 6) mech = { cx0, cx1, cz0, cz1, ch: 4 + rng() * 6, sty: this._style('plain', rng) };
       }
       const crownType = this._crownType(kind, st, lr);
-      if (crownType === 'mech' || !this._crown(crownType, tiers, top, st, lr)) {
+      const built = crownType !== 'mech' && this._crown(crownType, tiers, top, st, lr);
+      if (built && (crownType === 'pyramid' || crownType === 'slant')) capped = true;
+      if (!built) {
         if (mech) {
           const crown = this._addRenderBox(mech.cx0, top.maxY, mech.cz0, mech.cx1, top.maxY + mech.ch, mech.cz1, mech.sty);
           crown.isCrown = true;
@@ -535,7 +539,8 @@ export class City {
         tiers.push(top);
       } else if (!rowHouse && h > 34 && W > 22 && D > 22 && lr() < 0.35) {
         // mid-rise crowns: an Art Deco step or a copper hip roof
-        this._crown(kind === 'glass' ? 'slant' : lr() < 0.6 ? 'deco' : 'pyramid', tiers, top, st, lr, true);
+        const ct = kind === 'glass' ? (lr() < 0.5 ? 'slant' : 'deco') : lr() < 0.75 ? 'deco' : 'pyramid';
+        if (this._crown(ct, tiers, top, st, lr, true) && ct !== 'deco') capped = true;
       }
     }
     const roofTop = tiers.reduce((m, b) => (b.maxY > m.maxY ? b : m), tiers[0]);
@@ -564,6 +569,7 @@ export class City {
       cx: (roofTop.minX + roofTop.maxX) / 2,
       cz: (roofTop.minZ + roofTop.maxZ) / 2,
       footprint: tiers[0],
+      ...(capped ? { landmark: 'crown' } : {}),
     });
   }
 

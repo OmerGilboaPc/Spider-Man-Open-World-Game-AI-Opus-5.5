@@ -83,7 +83,7 @@ export class Ambient {
     while (bi < this.birdCount) {
       const n = Math.min(this.birdCount - bi, 8 + Math.floor(rng() * 7));
       const b = city.buildings[Math.floor(rng() * city.buildings.length)];
-      const onRoof = rng() < 0.6 && b.h < 120;
+      const onRoof = rng() < 0.6 && b.h < 120 && !b.landmark;
       const home = onRoof
         ? new THREE.Vector3(b.top.minX + 3 + rng() * Math.max(1, b.top.maxX - b.top.minX - 6), b.h, b.top.minZ + 3 + rng() * Math.max(1, b.top.maxZ - b.top.minZ - 6))
         : (() => {
