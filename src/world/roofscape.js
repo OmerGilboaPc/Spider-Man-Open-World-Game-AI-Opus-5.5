@@ -175,7 +175,7 @@ function shrubGeometry() {
   const parts = [];
   const blobs = [[0, 0.35, 0, 0.55], [0.38, 0.28, 0.1, 0.4], [-0.35, 0.3, -0.12, 0.42], [0.1, 0.3, 0.38, 0.38], [-0.1, 0.32, -0.38, 0.4], [0.05, 0.62, 0.02, 0.36]];
   for (const [x, y, z, r] of blobs) {
-    const gg = new THREE.IcosahedronGeometry(r, 1).toNonIndexed();
+    const gg = new THREE.IcosahedronGeometry(r, 1);
     gg.translate(x, y, z);
     parts.push(gg);
   }
