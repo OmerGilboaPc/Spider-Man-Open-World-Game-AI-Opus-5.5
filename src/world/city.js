@@ -1428,7 +1428,9 @@ export class City {
       });
       geo.setAttribute('aStyle', new THREE.InstancedBufferAttribute(styles, 4));
       bakeBuildingAttributes(mesh);
-      mesh.castShadow = mesh.receiveShadow = true;
+      // thin relief only receives: its slivers of shadow alias into wavy lines on the wall
+      mesh.castShadow = false;
+      mesh.receiveShadow = true;
       mesh.computeBoundingSphere();
       this.group.add(mesh);
     }

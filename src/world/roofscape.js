@@ -45,7 +45,7 @@ export function buildRoofscape(city) {
   }
 
   // ------------------------------------------------------------------ crown fins, poles
-  const finMat = new THREE.MeshStandardMaterial({ color: 0x9aa3aa, roughness: 0.3, metalness: 0.9 });
+  const finMat = new THREE.MeshStandardMaterial({ color: 0xc3cacf, roughness: 0.38, metalness: 0.55 });
   const darkMat = new THREE.MeshStandardMaterial({ color: 0x23262a, roughness: 0.5, metalness: 0.6 });
   boxes(P.fin.filter((f) => !f.dark), finMat, (f, mm) => place(f.x, (f.y0 + f.y1) / 2, f.z, f.sx, f.y1 - f.y0, f.sz));
   boxes(P.fin.filter((f) => f.dark), darkMat, (f, mm) => place(f.x, (f.y0 + f.y1) / 2, f.z, f.sx, f.y1 - f.y0, f.sz), { cast: false });
