@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { Fn, vec2, vec3, float, mix, step, fract, floor, abs, max, min, smoothstep, select, positionWorld, normalWorldGeometry, attribute } from 'three/tsl';
-import { worldUniforms as U, createNightGlowMaterial } from './materials.js';
+import { worldUniforms as U, createNightGlowMaterial, createFoliageMaterial } from './materials.js';
 import { hash21, noise2, fbm3, band } from '../render/tsl.js';
 
 /**
@@ -62,8 +62,32 @@ export function buildRoofscape(city) {
   const PLANTER = [0x55524d, 0x6a3f27, 0x2b2d30];
   boxes(P.planter, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), (p) => place(p.x, p.y + p.h / 2, p.z, p.sx, p.h, p.sz), { colors: (p) => PLANTER[p.style] });
   const green = greeneryMaterial();
-  // planted tops: low shrubs mounding a little over the rim
-  boxes(P.planter, green, (p) => place(p.x, p.y + p.h + 0.12, p.z, p.sx - 0.12, 0.3, p.sz - 0.12));
+  // soil and ground cover in the planters, with clipped shrubs mounding over the rim
+  boxes(P.planter, green, (p) => place(p.x, p.y + p.h - 0.02, p.z, p.sx - 0.12, 0.1, p.sz - 0.12), { cast: false });
+  const shrubs = [];
+  let sr = 1;
+  const rnd = () => ((sr = (sr * 16807) % 2147483647) / 2147483647);
+  for (const p of P.planter) {
+    const along = p.sx > p.sz ? 'x' : 'z';
+    const len = Math.max(p.sx, p.sz);
+    const n = Math.max(1, Math.round(len / 0.85));
+    for (let k = 0; k < n; k++) {
+      const u = -len / 2 + (len * (k + 0.5)) / n + (rnd() - 0.5) * 0.2;
+      const w = (rnd() - 0.5) * 0.2;
+      shrubs.push({ x: p.x + (along === 'x' ? u : w), z: p.z + (along === 'z' ? u : w), y: p.y + p.h + 0.05, s: 0.42 + rnd() * 0.22, r: rnd() });
+    }
+  }
+  if (shrubs.length) {
+    const mesh = new THREE.InstancedMesh(shrubGeometry(), createFoliageMaterial(), shrubs.length);
+    shrubs.forEach((b, i) => {
+      q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), b.r * 6.28);
+      mesh.setMatrixAt(i, m.compose(v.set(b.x, b.y, b.z), q, s.set(b.s, b.s * (0.75 + b.r * 0.3), b.s)));
+      mesh.setColorAt(i, col.setHSL(0.22 + b.r * 0.08, 0.38, 0.17 + b.r * 0.06));
+    });
+    mesh.castShadow = mesh.receiveShadow = true;
+    mesh.computeBoundingSphere();
+    g.add(mesh);
+  }
   boxes(P.sedum, green, (p) => place((p.x0 + p.x1) / 2, p.y + 0.07, (p.z0 + p.z1) / 2, p.x1 - p.x0, 0.14, p.z1 - p.z0), { cast: false });
 
   // umbrellas: pole + canopy
@@ -146,6 +170,32 @@ export function buildRoofscape(city) {
 }
 
 // ------------------------------------------------------------------ geometry helpers
+/** A clipped shrub: a few lumpy blobs (about 1 m across at scale 1) with baked occlusion. */
+function shrubGeometry() {
+  const parts = [];
+  const blobs = [[0, 0.35, 0, 0.55], [0.38, 0.28, 0.1, 0.4], [-0.35, 0.3, -0.12, 0.42], [0.1, 0.3, 0.38, 0.38], [-0.1, 0.32, -0.38, 0.4], [0.05, 0.62, 0.02, 0.36]];
+  for (const [x, y, z, r] of blobs) {
+    const gg = new THREE.IcosahedronGeometry(r, 1).toNonIndexed();
+    gg.translate(x, y, z);
+    parts.push(gg);
+  }
+  const geo = mergeFlat(parts);
+  const pos = geo.attributes.position, nor = geo.attributes.normal;
+  const cols = new Float32Array(pos.count * 3);
+  const p = new THREE.Vector3(), n = new THREE.Vector3(), c = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    p.fromBufferAttribute(pos, i);
+    // soft, rounded normals and darker undersides
+    n.copy(p).sub(c.set(0, 0.35, 0)).normalize();
+    nor.setXYZ(i, n.x, n.y, n.z);
+    const occ = Math.min(1.1, 0.45 + p.y * 0.9);
+    cols.set([occ, occ, occ * 0.95], i * 3);
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  geo.computeBoundingSphere();
+  return geo;
+}
+
 /** Pyramid (ridge 0) or hip roof over a rectangle; flat-shaded triangles, vertex colour = tint. */
 function hipGeometry(c) {
   const { x0, x1, z0, z1, y, h } = c;
@@ -280,7 +330,7 @@ function deckMaterial(wood) {
       const bi = floor(W.x.div(0.14));
       const bv = hash21(vec2(bi, floor(W.z.div(2.4).add(hash21(vec2(bi, 1.0)).mul(2.0)))));
       const gap = band(fract(W.x.div(0.14)), 0.0, 0.06, 0.02);
-      const grain = noise2(vec2(W.x.mul(14.0), W.z.mul(0.8))).mul(0.2).add(0.9);
+      const grain = noise2(vec2(W.x.mul(5.0), W.z.mul(0.6))).mul(0.2).add(0.9);
       return mix(vec3(0.42, 0.27, 0.16), vec3(0.55, 0.38, 0.24), bv).mul(grain).mul(gap.mul(0.6).oneMinus());
     }
     const pv = fract(W.xz.div(0.6));
