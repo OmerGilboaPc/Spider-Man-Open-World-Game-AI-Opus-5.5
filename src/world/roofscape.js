@@ -265,7 +265,7 @@ function capMaterial(kind) {
     mat.colorNode = mix(tint.mul(0.42).mul(pane), vec3(0.09, 0.1, 0.11), grid);
     mat.roughnessNode = mix(float(0.05), float(0.45), grid);
     mat.metalnessNode = mix(float(0.55), float(0.7), grid);
-    mat.emissiveNode = vec3(0.75, 0.88, 1.0).mul(grid).mul(U.uNight).mul(1.6).add(tint.mul(0.05).mul(U.uNight));
+    mat.emissiveNode = vec3(0.75, 0.88, 1.0).mul(grid).mul(U.uNight).mul(0.9).add(tint.mul(0.05).mul(U.uNight));
   }
   return mat;
 }

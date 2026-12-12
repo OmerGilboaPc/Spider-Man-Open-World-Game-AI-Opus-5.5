@@ -623,6 +623,7 @@ export class City {
       const glass = st.style[2] === 1;
       const ph = Math.min(w, d) * (small ? 0.3 + lr() * 0.15 : 0.45 + lr() * 0.45);
       const ridge = lr() < 0.4 ? Math.abs(w - d) * 0.5 : 0; // hip roof ridge on oblong tops
+      top.capped = true;
       P.cap.push({ x0: top.minX + 0.1, x1: top.maxX - 0.1, z0: top.minZ + 0.1, z1: top.maxZ - 0.1, y: top.maxY + 0.95, h: ph, ridge, mat: glass ? 'glass' : lr() < 0.6 ? 'copper' : 'slate', tint: st.color });
       // collision: a stack of shrinking boxes under the slopes
       for (let k = 0; k < 4; k++) {
@@ -644,6 +645,7 @@ export class City {
       // a glass roof sloping across the whole top: the high side faces one street
       const rise = Math.min(w, d) * (small ? 0.25 : 0.35 + lr() * 0.45);
       const dir = Math.floor(lr() * 4);
+      top.capped = true;
       P.wedge.push({ x0: top.minX + 0.1, x1: top.maxX - 0.1, z0: top.minZ + 0.1, z1: top.maxZ - 0.1, y: top.maxY + 0.9, h: rise, dir, tint: st.color });
       const along = dir < 2 ? 'x' : 'z';
       for (let k = 0; k < 4; k++) {
@@ -708,14 +710,16 @@ export class City {
       const ph = rowHouse ? 0.75 + rng() * 0.35 : 0.95 + rng() * 0.45;
       const th = 0.32;
       const y0 = t.maxY, y1 = t.maxY + ph;
-      const pst = { color: dark(t.rs.color, 0.9), style: [4, 3, 4, rng()] };
+      // glass towers: parapets are painted metal / concrete, never the glass tint
+      const glassT = t.rs.style[2] === 1;
+      const pst = { color: glassT ? '#6c7175' : dark(t.rs.color, 0.9), style: [4, 3, 4, rng()] };
       this._addRenderBox(t.minX, y0, t.minZ, t.maxX, y1, t.minZ + th, pst, false);
       this._addRenderBox(t.minX, y0, t.maxZ - th, t.maxX, y1, t.maxZ, pst, false);
       this._addRenderBox(t.minX, y0, t.minZ + th, t.minX + th, y1, t.maxZ - th, pst, false);
       this._addRenderBox(t.maxX - th, y0, t.minZ + th, t.maxX, y1, t.maxZ - th, pst, false);
       // coping cap on the parapet
       const cp = 0.06, cy = y1 + 0.09;
-      const cst = { color: stoneLike ? '#b3ab9e' : '#8b8f93', style: [4, 3, 4, rng()] };
+      const cst = { color: stoneLike ? '#b3ab9e' : glassT ? '#9aa0a4' : '#8b8f93', style: [4, 3, 4, rng()] };
       this._addRenderBox(t.minX - cp, y1, t.minZ - cp, t.maxX + cp, cy, t.minZ + th + cp, cst, false);
       this._addRenderBox(t.minX - cp, y1, t.maxZ - th - cp, t.maxX + cp, cy, t.maxZ + cp, cst, false);
       this._addRenderBox(t.minX - cp, y1, t.minZ + th + cp, t.minX + th + cp, cy, t.maxZ - th - cp, cst, false);
@@ -724,7 +728,7 @@ export class City {
       // projecting cornice on masonry buildings and podiums
       if (stoneLike || t.rs.style[2] === 0 || (t === tiers[0] && tiers.length > 1)) {
         const o = 0.5, cy0 = t.maxY - 0.75, cy1 = t.maxY + 0.06;
-        const cst = { color: dark(t.rs.color, stoneLike ? 1.08 : 0.85), style: [4, 3, 4, rng()] };
+        const cst = { color: glassT ? '#7b8083' : kind === 'brick' ? '#b0a796' : dark(t.rs.color, stoneLike ? 1.08 : 0.85), style: [4, 3, 4, rng()] };
         this._addRenderBox(t.minX - o, cy0, t.minZ - o, t.maxX + o, cy1, t.minZ + 0.2, cst, false);
         this._addRenderBox(t.minX - o, cy0, t.maxZ - 0.2, t.maxX + o, cy1, t.maxZ + o, cst, false);
         this._addRenderBox(t.minX - o, cy0, t.minZ + 0.2, t.minX + 0.2, cy1, t.maxZ - 0.2, cst, false);
@@ -815,7 +819,7 @@ export class City {
     const used = [];
     const top = tiers.filter((t) => !t.isCrown).reduce((m, b) => (b.maxY > m.maxY ? b : m), tiers[0]);
     for (const t of tiers) {
-      if (t.isCrown || !t.rs || t.maxY < 9) continue;
+      if (t.isCrown || t.capped || !t.rs || t.maxY < 9) continue;
       const w = t.maxX - t.minX, dd = t.maxZ - t.minZ;
       const lr = mulberry32((Math.floor(t.minX * 3.7) * 2654435761) ^ (Math.floor(t.minZ * 5.3) * 40503) ^ Math.floor(t.maxY * 11));
       const above = tiers.find((o) => o !== t && Math.abs(o.minY - t.maxY) < 0.2 && o.minX >= t.minX - 0.1 && o.maxX <= t.maxX + 0.1 && o.minZ >= t.minZ - 0.1 && o.maxZ <= t.maxZ + 0.1);
@@ -834,9 +838,10 @@ export class City {
           this._terrace({ ...r, y }, lr);
           used.push({ ...r, y });
         }
-      } else if (t === top && !above && t.maxY < 75 && w * dd > 260 && w > 13 && dd > 13) {
+      } else if (t === top && !above && t.maxY < 140 && w * dd > 260 && w > 13 && dd > 13) {
         const r = lr();
-        if (r < 0.2 || (d === 2 && r < 0.4)) {
+        const big = w * dd > 700 ? 0.15 : 0;
+        if (t.maxY < 75 && (r < 0.2 || (d === 2 && r < 0.4))) {
           // extensive green roof in patches with gravel paths between
           const px = 1.1, nx = w > 30 ? 3 : 2, nz = dd > 30 ? 3 : 2;
           const cw = (w - 2 * m - (nx - 1) * px) / nx, cd = (dd - 2 * m - (nz - 1) * px) / nz;
@@ -847,7 +852,7 @@ export class City {
               this._props.sedum.push({ x0, z0, x1: x0 + cw, z1: z0 + cd, y });
             }
           used.push({ x0: t.minX, z0: t.minZ, x1: t.maxX, z1: t.maxZ, y });
-        } else if (r < 0.42) {
+        } else if (r < 0.46 + big) {
           // roof terrace across half the roof, toward the street
           const alongX = w >= dd;
           const half = lr() < 0.5;
@@ -947,6 +952,7 @@ export class City {
 
   _roofProps(tiers, d, rng, h) {
     const used = this._roofGardens(tiers, d, h);
+    for (const t of tiers) if (t.capped) used.push({ x0: t.minX - 1, z0: t.minZ - 1, x1: t.maxX + 1, z1: t.maxZ + 1, y: t.maxY });
     const clear = (x0, z0, x1, z1, y) =>
       !used.some((r) => x1 > r.x0 - 0.3 && x0 < r.x1 + 0.3 && z1 > r.z0 - 0.3 && z0 < r.z1 + 0.3 && Math.abs(r.y - y) < 1);
     for (const t of tiers) {
@@ -1060,7 +1066,7 @@ export class City {
       if (rng() < 0.2 && t === tiers[tiers.length - 1]) {
         const x = t.minX + 2 + rng() * (w - 4), z = t.minZ + 2 + rng() * (dd - 4);
         const ah = 6 + rng() * 10;
-        this._props.antenna.push({ x, z, y: t.maxY, h: ah, r: 0.15 });
+        if (!t.capped) this._props.antenna.push({ x, z, y: t.maxY, h: ah, r: 0.15 });
       }
     }
   }
