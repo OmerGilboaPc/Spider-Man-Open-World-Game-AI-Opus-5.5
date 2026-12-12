@@ -2,6 +2,7 @@ import * as THREE from 'three/webgpu';
 import { mulberry32, valueNoise, pick, clamp } from '../core/utils.js';
 import { createBuildingMaterial } from './buildingMaterial.js';
 import { buildCityDetails } from './cityDetails.js';
+import { buildRoofscape } from './roofscape.js';
 import {
   createNightGlowMaterial,
   createFoliageMaterial,
@@ -75,6 +76,8 @@ const FACADE_FOR = {
   concrete: [7, 1, 6],
 };
 const PODIUM = ['#8a847b', '#9d968b', '#7b766f', '#a89f92', '#6e6c69', '#b3a894'];
+// reflective curtain-wall tints for glass towers: blue, teal, green, silver, bronze, cobalt
+const GLASS_TINT = ['#3f74a0', '#2f6f78', '#4b7c68', '#8e9ca8', '#7d6646', '#2f4f86', '#5f8da6', '#9aa6ae', '#46647e', '#6f8f88'];
 
 class Box {
   constructor(minX, minY, minZ, maxX, maxY, maxZ, kind = 'bld') {
@@ -108,7 +111,8 @@ export class City {
 
     this._renderBoxes = new Map(); // chunkKey -> [{box, color, style}]
     this._props = {
-      ac: [], tank: [], tankLeg: [], antenna: [], warn: [], crown: [],
+      ac: [], tank: [], tankLeg: [], antenna: [], warn: [], crown: [], vstrip: [], cap: [], wedge: [], fin: [],
+      planter: [], deck: [], umbrella: [], lounger: [], pergola: [], sedum: [], cooler: [], string: [], roofTree: [],
       vent: [], duct: [], pipe: [], skylight: [], solar: [], feSlab: [], feRail: [], feStair: [], awning: [], board: [],
     };
 
@@ -299,12 +303,18 @@ export class City {
     this._chooseTowers();
   }
 
-  _style(kind, rng) {
+  _style(kind, rng, tall = false) {
     const st = this._styleBase(kind, rng);
     // most buildings use a photographed facade (layer index encoded as type 10 + layer)
     const L = FACADE_FOR[kind];
     const sd = st.style[3];
     const r1 = (sd * 7919.13) % 1, r2 = (sd * 104729.7) % 1, r3 = (sd * 1299.71) % 1;
+    // skyscrapers: most glass towers (and some modern ones) get a tinted reflective curtain wall
+    if ((kind === 'glass' && r1 < (tall ? 0.8 : 0.4)) || (kind === 'modern' && tall && r1 < 0.3)) {
+      st.style = [3.9 + r3 * 0.4, 1.4 + r2 * 1.5, 1, sd];
+      st.color = GLASS_TINT[Math.floor(r2 * 7.31 * GLASS_TINT.length) % GLASS_TINT.length];
+      return st;
+    }
     if (L && r1 < 0.88) {
       st.style = [3.55 + r3 * 0.35, st.style[1], 10 + L[Math.floor(r2 * L.length)], sd];
       st.color = PODIUM[Math.floor(r3 * PODIUM.length)];
@@ -454,7 +464,9 @@ export class City {
     const W = lot.x1 - lot.x0, D = lot.z1 - lot.z0;
     if (W < 5 || D < 5) return;
     const kind = this._materialKind(d, h, rng);
-    const st = this._style(kind, rng);
+    const st = this._style(kind, rng, h > 110 && !rowHouse);
+    // local generator for architectural variety: leaves the city-wide random sequence untouched
+    const lr = mulberry32((Math.floor(lot.x0 * 7.31) * 73856093) ^ (Math.floor(lot.z0 * 5.17) * 19349663) ^ 0x5bd1e995);
     let top;
     const tiers = [];
     if (h > 75 && !rowHouse && W > 20 && D > 20) {
@@ -482,17 +494,26 @@ export class City {
         x0 += s; x1 -= s; z0 += s; z1 -= s;
       }
       top = tiers[tiers.length - 1];
-      // mechanical crown
+      // mechanical crown (random draws kept in the same order as before)
+      let mech = null;
       if (rng() < 0.7) {
         const cs = 3 + rng() * 3;
         const cx0 = top.minX + cs, cx1 = top.maxX - cs, cz0 = top.minZ + cs, cz1 = top.maxZ - cs;
-        if (cx1 - cx0 > 6 && cz1 - cz0 > 6) {
-          const ch = 4 + rng() * 6;
-          const crown = this._addRenderBox(cx0, top.maxY, cz0, cx1, top.maxY + ch, cz1, this._style('plain', rng));
+        if (cx1 - cx0 > 6 && cz1 - cz0 > 6) mech = { cx0, cx1, cz0, cz1, ch: 4 + rng() * 6, sty: this._style('plain', rng) };
+      }
+      const crownType = this._crownType(kind, st, lr);
+      if (crownType === 'mech' || !this._crown(crownType, tiers, top, st, lr)) {
+        if (mech) {
+          const crown = this._addRenderBox(mech.cx0, top.maxY, mech.cz0, mech.cx1, top.maxY + mech.ch, mech.cz1, mech.sty);
           crown.isCrown = true;
           this._props.crown.push({ x0: top.minX, x1: top.maxX, z0: top.minZ, z1: top.maxZ, y: top.maxY });
           tiers.push(crown);
         }
+      }
+      // vertical light strips up the corners of some glass towers
+      if (st.style[2] === 1 && lr() < 0.4) {
+        for (const [x, z] of [[top.minX, top.minZ], [top.maxX, top.minZ], [top.minX, top.maxZ], [top.maxX, top.maxZ]])
+          this._props.vstrip.push({ x, z, y0: tiers[1] ? tiers[1].minY + 2 : 14, y1: top.maxY - 0.4, warm: false });
       }
       // spire
       if (h > 220 && rng() < 0.45) {
@@ -512,6 +533,9 @@ export class City {
         const h2 = h * (0.15 + rng() * 0.25);
         top = this._addRenderBox(top.minX + s, h, top.minZ + s, top.maxX - s, h + h2, top.maxZ - s, st);
         tiers.push(top);
+      } else if (!rowHouse && h > 34 && W > 22 && D > 22 && lr() < 0.35) {
+        // mid-rise crowns: an Art Deco step or a copper hip roof
+        this._crown(kind === 'glass' ? 'slant' : lr() < 0.6 ? 'deco' : 'pyramid', tiers, top, st, lr, true);
       }
     }
     const roofTop = tiers.reduce((m, b) => (b.maxY > m.maxY ? b : m), tiers[0]);
@@ -541,6 +565,118 @@ export class City {
       cz: (roofTop.minZ + roofTop.maxZ) / 2,
       footprint: tiers[0],
     });
+  }
+
+  _crownType(kind, st, lr) {
+    const r = lr();
+    if (st.style[2] === 1) return r < 0.24 ? 'pyramid' : r < 0.5 ? 'slant' : r < 0.78 ? 'screen' : 'mech';
+    if (kind === 'modern' || kind === 'glass') return r < 0.35 ? 'screen' : r < 0.55 ? 'deco' : r < 0.7 ? 'slant' : 'mech';
+    return r < 0.55 ? 'deco' : r < 0.78 ? 'pyramid' : 'mech';
+  }
+
+  /**
+   * Tower tops that shape the skyline: stepped Art Deco crowns, hip / pyramid caps, slanted glass
+   * tops and open fin screens. Returns false when the top is too small for the chosen crown.
+   */
+  _crown(type, tiers, top, st, lr, small = false) {
+    const P = this._props;
+    const w = top.maxX - top.minX, d = top.maxZ - top.minZ;
+    if (w < 12 || d < 12) return false;
+    const cx = (top.minX + top.maxX) / 2, cz = (top.minZ + top.maxZ) / 2;
+    const stoneC = ['#d8cdb4', '#c9bc9e', '#b8ad97', '#e0d6c0'][Math.floor(lr() * 4)];
+    if (type === 'deco') {
+      // stepped setbacks, each with a lit band, finished with a finial
+      const n = small ? 2 : 3 + (lr() < 0.5 ? 1 : 0);
+      let b = top;
+      let hs = small ? 4 + lr() * 2 : 6 + lr() * 4;
+      for (let k = 0; k < n; k++) {
+        const s = Math.min(b.maxX - b.minX, b.maxZ - b.minZ) * (0.1 + lr() * 0.06) + 0.8;
+        const x0 = b.minX + s, x1 = b.maxX - s, z0 = b.minZ + s, z1 = b.maxZ - s;
+        if (x1 - x0 < 4 || z1 - z0 < 4) break;
+        const sty = k < n - 1 || small ? st : { color: stoneC, style: [4, 3, 4, lr()] };
+        const nb = this._addRenderBox(x0, b.maxY, z0, x1, b.maxY + hs, z1, sty);
+        nb.isCrown = true;
+        tiers.push(nb);
+        // stone coping band at each step
+        this._addRenderBox(x0 - 0.25, nb.maxY - 0.5, z0 - 0.25, x1 + 0.25, nb.maxY + 0.05, z1 + 0.25, { color: stoneC, style: [4, 3, 4, lr()] }, false);
+        if (!small) P.crown.push({ x0, x1, z0, z1, y: nb.maxY - 0.6, warm: true });
+        b = nb;
+        hs *= 0.72;
+      }
+      if (b === top) return false;
+      if (!small && lr() < 0.75) {
+        const fh = 10 + lr() * 22;
+        P.antenna.push({ x: cx, z: cz, y: b.maxY, h: fh, r: 0.7 });
+        this.addPerch(cx, b.maxY + fh, cz, 'spire');
+      }
+      if (!small) P.vstrip.push(...this._cornerStrips(top, Math.max(top.minY, top.maxY - 18), top.maxY - 1.2, true));
+      return true;
+    }
+    if (type === 'pyramid') {
+      // hip roof / pyramid cap: copper verdigris on masonry, dark glass on curtain walls
+      const glass = st.style[2] === 1;
+      const ph = Math.min(w, d) * (small ? 0.3 + lr() * 0.15 : 0.45 + lr() * 0.45);
+      const ridge = lr() < 0.4 ? Math.abs(w - d) * 0.5 : 0; // hip roof ridge on oblong tops
+      P.cap.push({ x0: top.minX + 0.1, x1: top.maxX - 0.1, z0: top.minZ + 0.1, z1: top.maxZ - 0.1, y: top.maxY + 0.95, h: ph, ridge, mat: glass ? 'glass' : lr() < 0.6 ? 'copper' : 'slate', tint: st.color });
+      // collision: a stack of shrinking boxes under the slopes
+      for (let k = 0; k < 4; k++) {
+        const f = k / 4, f1 = (k + 1) / 4;
+        const ix = (w / 2) * f1 * 0.9, iz = (d / 2) * f1 * 0.9;
+        this.addBox(new Box(top.minX + ix, top.maxY + ph * f, top.minZ + iz, top.maxX - ix, top.maxY + ph * f1 * 0.92, top.maxZ - iz, 'prop'));
+      }
+      this.addPerch(cx, top.maxY + 0.95 + ph + 0.3, cz, 'spire');
+      if (!small) {
+        P.crown.push({ x0: top.minX, x1: top.maxX, z0: top.minZ, z1: top.maxZ, y: top.maxY - 0.2, warm: !glass });
+        if (lr() < 0.5) {
+          const fh = 6 + lr() * 14;
+          P.antenna.push({ x: cx, z: cz, y: top.maxY + 0.95 + ph - 0.5, h: fh, r: 0.45 });
+        }
+      }
+      return true;
+    }
+    if (type === 'slant') {
+      // a glass roof sloping across the whole top: the high side faces one street
+      const rise = Math.min(w, d) * (small ? 0.25 : 0.35 + lr() * 0.45);
+      const dir = Math.floor(lr() * 4);
+      P.wedge.push({ x0: top.minX + 0.1, x1: top.maxX - 0.1, z0: top.minZ + 0.1, z1: top.maxZ - 0.1, y: top.maxY + 0.9, h: rise, dir, tint: st.color });
+      const along = dir < 2 ? 'x' : 'z';
+      for (let k = 0; k < 4; k++) {
+        const f0 = k / 4, f1 = (k + 1) / 4;
+        const hgt = rise * f0 + 0.2;
+        const lo = dir % 2 === 0; // dir 0/2: rising toward +, 1/3: toward -
+        const a0 = lo ? f0 : 1 - f1, a1 = lo ? f1 : 1 - f0;
+        if (along === 'x') this.addBox(new Box(top.minX + w * a0, top.maxY, top.minZ, top.minX + w * a1, top.maxY + hgt, top.maxZ, 'prop'));
+        else this.addBox(new Box(top.minX, top.maxY, top.minZ + d * a0, top.maxX, top.maxY + hgt, top.minZ + d * a1, 'prop'));
+      }
+      if (!small) P.crown.push({ x0: top.minX, x1: top.maxX, z0: top.minZ, z1: top.maxZ, y: top.maxY - 0.2 });
+      return true;
+    }
+    if (type === 'screen') {
+      // open crown: aluminium fins rising past the roof around a mechanical penthouse
+      const sh = 7 + lr() * 9, step = 1.4 + lr() * 0.6, y = top.maxY;
+      for (const [ax, fixed, a, b2] of [['x', top.minZ, top.minX, top.maxX], ['x', top.maxZ, top.minX, top.maxX], ['z', top.minX, top.minZ, top.maxZ], ['z', top.maxX, top.minZ, top.maxZ]]) {
+        const n = Math.floor((b2 - a) / step);
+        for (let k = 0; k <= n; k++) {
+          const u = a + ((b2 - a) * k) / n;
+          if (ax === 'x') P.fin.push({ x: u, z: fixed, y0: y - 3, y1: y + sh, sx: 0.12, sz: 0.7 });
+          else P.fin.push({ x: fixed, z: u, y0: y - 3, y1: y + sh, sx: 0.7, sz: 0.12 });
+        }
+      }
+      // a slim ring beam ties the fins together at the top
+      for (const [x0, z0, x1, z1] of [[top.minX, top.minZ - 0.35, top.maxX, top.minZ + 0.35], [top.minX, top.maxZ - 0.35, top.maxX, top.maxZ + 0.35], [top.minX - 0.35, top.minZ, top.minX + 0.35, top.maxZ], [top.maxX - 0.35, top.minZ, top.maxX + 0.35, top.maxZ]])
+        P.fin.push({ x: (x0 + x1) / 2, z: (z0 + z1) / 2, y0: y + sh - 0.5, y1: y + sh, sx: x1 - x0, sz: z1 - z0 });
+      P.crown.push({ x0: top.minX + 0.4, x1: top.maxX - 0.4, z0: top.minZ + 0.4, z1: top.maxZ - 0.4, y: y + sh - 0.6 });
+      const ins = Math.min(w, d) * 0.22;
+      const pent = this._addRenderBox(top.minX + ins, y, top.minZ + ins, top.maxX - ins, y + sh * (0.55 + lr() * 0.3), top.maxZ - ins, { color: '#7f8487', style: [4, 3, 5, lr()] });
+      pent.isCrown = true;
+      tiers.push(pent);
+      return true;
+    }
+    return false;
+  }
+
+  _cornerStrips(b, y0, y1, warm) {
+    return [[b.minX, b.minZ], [b.maxX, b.minZ], [b.minX, b.maxZ], [b.maxX, b.maxZ]].map(([x, z]) => ({ x, z, y0, y1, warm }));
   }
 
   /** Which faces of a box look onto a street: returns [{n:[nx,nz], ...frame}] */
@@ -664,7 +800,149 @@ export class City {
     }
   }
 
+  /**
+   * Roof gardens: podium terraces around towers and some mid-rise roofs get decks, planters with
+   * trees, umbrellas, loungers, pergolas and string lights; others get a planted sedum roof.
+   * Returns the rectangles they occupy so the usual roof clutter keeps clear of them.
+   */
+  _roofGardens(tiers, d, h) {
+    const used = [];
+    const top = tiers.filter((t) => !t.isCrown).reduce((m, b) => (b.maxY > m.maxY ? b : m), tiers[0]);
+    for (const t of tiers) {
+      if (t.isCrown || !t.rs || t.maxY < 9) continue;
+      const w = t.maxX - t.minX, dd = t.maxZ - t.minZ;
+      const lr = mulberry32((Math.floor(t.minX * 3.7) * 2654435761) ^ (Math.floor(t.minZ * 5.3) * 40503) ^ Math.floor(t.maxY * 11));
+      const above = tiers.find((o) => o !== t && Math.abs(o.minY - t.maxY) < 0.2 && o.minX >= t.minX - 0.1 && o.maxX <= t.maxX + 0.1 && o.minZ >= t.minZ - 0.1 && o.maxZ <= t.maxZ + 0.1);
+      const y = t.maxY;
+      const m = 0.75; // keep clear of the parapet
+      if (above && t.maxY < 45 && lr() < 0.8) {
+        // podium terrace: the ring around the tower
+        const strips = [
+          { x0: t.minX + m, x1: t.maxX - m, z0: t.minZ + m, z1: above.minZ - 0.6, edge: 'minZ' },
+          { x0: t.minX + m, x1: t.maxX - m, z0: above.maxZ + 0.6, z1: t.maxZ - m, edge: 'maxZ' },
+          { x0: t.minX + m, x1: above.minX - 0.6, z0: above.minZ, z1: above.maxZ, edge: 'minX' },
+          { x0: above.maxX + 0.6, x1: t.maxX - m, z0: above.minZ, z1: above.maxZ, edge: 'maxX' },
+        ];
+        for (const r of strips) {
+          if (Math.min(r.x1 - r.x0, r.z1 - r.z0) < 3.2 || Math.max(r.x1 - r.x0, r.z1 - r.z0) < 8) continue;
+          this._terrace({ ...r, y }, lr);
+          used.push({ ...r, y });
+        }
+      } else if (t === top && !above && t.maxY < 75 && w * dd > 260 && w > 13 && dd > 13) {
+        const r = lr();
+        if (r < 0.2 || (d === 2 && r < 0.4)) {
+          // extensive green roof in patches with gravel paths between
+          const px = 1.1, nx = w > 30 ? 3 : 2, nz = dd > 30 ? 3 : 2;
+          const cw = (w - 2 * m - (nx - 1) * px) / nx, cd = (dd - 2 * m - (nz - 1) * px) / nz;
+          for (let i = 0; i < nx; i++)
+            for (let j = 0; j < nz; j++) {
+              const x0 = t.minX + m + i * (cw + px), z0 = t.minZ + m + j * (cd + px);
+              if (lr() < 0.12) continue;
+              this._props.sedum.push({ x0, z0, x1: x0 + cw, z1: z0 + cd, y });
+            }
+          used.push({ x0: t.minX, z0: t.minZ, x1: t.maxX, z1: t.maxZ, y });
+        } else if (r < 0.42) {
+          // roof terrace across half the roof, toward the street
+          const alongX = w >= dd;
+          const half = lr() < 0.5;
+          const rr = alongX
+            ? { x0: t.minX + m, x1: t.maxX - m, z0: half ? t.minZ + m : t.minZ + dd * 0.48, z1: half ? t.minZ + dd * 0.52 : t.maxZ - m, edge: half ? 'minZ' : 'maxZ' }
+            : { z0: t.minZ + m, z1: t.maxZ - m, x0: half ? t.minX + m : t.minX + w * 0.48, x1: half ? t.minX + w * 0.52 : t.maxX - m, edge: half ? 'minX' : 'maxX' };
+          this._terrace({ ...rr, y }, lr);
+          used.push({ ...rr, y });
+        }
+      }
+    }
+    return used;
+  }
+
+  /** Furnish one rectangular terrace; r.edge is the side along the roof perimeter. */
+  _terrace(r, lr) {
+    const P = this._props;
+    const alongX = r.edge === 'minZ' || r.edge === 'maxZ';
+    const len = alongX ? r.x1 - r.x0 : r.z1 - r.z0;
+    const dep = alongX ? r.z1 - r.z0 : r.x1 - r.x0;
+    const outer = r.edge === 'minZ' || r.edge === 'minX' ? -1 : 1;
+    // u along the strip, v from the perimeter edge inward -> world x, z
+    const at = (u, v) => {
+      const a0 = alongX ? r.x0 : r.z0;
+      const b = alongX ? (outer < 0 ? r.z0 + v : r.z1 - v) : outer < 0 ? r.x0 + v : r.x1 - v;
+      return alongX ? [a0 + u, b] : [b, a0 + u];
+    };
+    const y = r.y;
+    const wood = lr() < 0.65;
+    P.deck.push({ x0: r.x0 + 0.2, x1: r.x1 - 0.2, z0: r.z0 + 0.2, z1: r.z1 - 0.2, y, wood, rot: alongX ? 0 : 1 });
+    const yd = y + 0.1;
+    // planters along the perimeter, some with trees
+    const pl = 3.2 + lr() * 1.6, pw = 1.1, ph = 0.7 + lr() * 0.25;
+    const nP = Math.max(1, Math.floor(len / (pl + 2.4)));
+    const gap = (len - nP * pl) / (nP + 1);
+    const pStyle = lr() < 0.5 ? 0 : lr() < 0.5 ? 1 : 2;
+    for (let k = 0; k < nP; k++) {
+      const u = gap + k * (pl + gap) + pl / 2;
+      const [x, z] = at(u, pw / 2 + 0.1);
+      const sx = alongX ? pl : pw, sz = alongX ? pw : pl;
+      P.planter.push({ x, z, y: yd, sx, sz, h: ph, style: pStyle });
+      this.addBox(new Box(x - sx / 2, yd, z - sz / 2, x + sx / 2, yd + ph, z + sz / 2, 'prop'));
+      if (lr() < 0.55) {
+        const s = 0.42 + lr() * 0.2;
+        P.roofTree.push({ x, z, y: yd + ph - 0.05, s });
+      }
+    }
+    // inner planter row on deep terraces
+    if (dep > 9) {
+      for (let k = 0; k < nP; k += 2) {
+        const u = gap + k * (pl + gap) + pl / 2;
+        const [x, z] = at(u, dep - pw / 2 - 0.4);
+        const sx = alongX ? pl : pw, sz = alongX ? pw : pl;
+        P.planter.push({ x, z, y: yd, sx, sz, h: ph, style: pStyle });
+        this.addBox(new Box(x - sx / 2, yd, z - sz / 2, x + sx / 2, yd + ph, z + sz / 2, 'prop'));
+      }
+    }
+    // seating clusters: umbrella with loungers, or a pergola over a table
+    const mid = Math.min(dep * 0.55, pw + 1.6 + (dep - pw - 1.6) / 2);
+    const nC = Math.max(1, Math.floor(len / 9));
+    const UMB = [0xe9e1cf, 0x223552, 0xa8342c, 0x2f7a78, 0xd9a441, 0x3b3f44];
+    const uc = UMB[Math.floor(lr() * UMB.length)];
+    for (let k = 0; k < nC; k++) {
+      const u = (len / nC) * (k + 0.5) + (lr() - 0.5) * 2;
+      if (dep < 3.6) continue;
+      const [x, z] = at(u, mid);
+      if (dep > 6 && lr() < 0.3) {
+        P.pergola.push({ x, z, y: yd, sx: alongX ? 4.2 : 3.4, sz: alongX ? 3.4 : 4.2, h: 2.7 });
+        P.lounger.push({ x, z, y: yd, rot: alongX ? 0 : Math.PI / 2, table: true });
+      } else {
+        P.umbrella.push({ x, z, y: yd, r: 1.3 + lr() * 0.4, c: uc });
+        for (const sgn of [-1, 1]) {
+          const [lx, lz] = at(u + sgn * 1.5, mid);
+          P.lounger.push({ x: lx, z: lz, y: yd, rot: (alongX ? 0 : Math.PI / 2) + (outer > 0 ? Math.PI : 0) });
+        }
+      }
+    }
+    // festoon lights strung down the middle of the terrace
+    if (len > 10 && lr() < 0.75) {
+      const v = Math.min(dep - 0.6, mid + 1.1);
+      const posts = Math.max(2, Math.floor(len / 8) + 1);
+      for (let k = 0; k < posts; k++) {
+        const u = 0.6 + ((len - 1.2) * k) / (posts - 1);
+        const [x, z] = at(u, v);
+        P.fin.push({ x, z, y0: yd, y1: yd + 3.3, sx: 0.07, sz: 0.07, dark: true });
+        if (k === posts - 1) break;
+        const span = (len - 1.2) / (posts - 1);
+        const nb = Math.max(3, Math.round(span / 0.9));
+        for (let b = 1; b < nb; b++) {
+          const f = b / nb;
+          const [bx, bz] = at(u + span * f, v);
+          P.string.push({ x: bx, z: bz, y: yd + 3.2 - Math.sin(Math.PI * f) * 0.45 });
+        }
+      }
+    }
+  }
+
   _roofProps(tiers, d, rng, h) {
+    const used = this._roofGardens(tiers, d, h);
+    const clear = (x0, z0, x1, z1, y) =>
+      !used.some((r) => x1 > r.x0 - 0.3 && x0 < r.x1 + 0.3 && z1 > r.z0 - 0.3 && z0 < r.z1 + 0.3 && Math.abs(r.y - y) < 1);
     for (const t of tiers) {
       const w = t.maxX - t.minX, dd = t.maxZ - t.minZ;
       if (w < 8 || dd < 8) continue;
@@ -672,8 +950,11 @@ export class City {
       for (let k = 0; k < nAc; k++) {
         const sx = 1.5 + rng() * 2.5, sz = 1.5 + rng() * 2.5, sy = 1.2 + rng() * 1.6;
         const x = t.minX + 2 + rng() * (w - 4 - sx), z = t.minZ + 2 + rng() * (dd - 4 - sz);
-        this._props.ac.push({ x0: x, z0: z, x1: x + sx, z1: z + sz, y0: t.maxY, y1: t.maxY + sy });
-        this.addBox(new Box(x, t.maxY, z, x + sx, t.maxY + sy, z + sz, 'prop'));
+        const ok = clear(x, z, x + sx, z + sz, t.maxY);
+        if (ok) {
+          this._props.ac.push({ x0: x, z0: z, x1: x + sx, z1: z + sz, y0: t.maxY, y1: t.maxY + sy });
+          this.addBox(new Box(x, t.maxY, z, x + sx, t.maxY + sy, z + sz, 'prop'));
+        }
         // galvanised supply duct from the unit toward the nearest roof edge
         if (rng() < 0.7) {
           const dw = 0.5 + rng() * 0.25, dh = 0.42 + rng() * 0.2, dy = t.maxY + 0.18;
@@ -681,11 +962,11 @@ export class City {
           if (rng() < 0.5) {
             const toMax = t.maxX - (x + sx) < x - t.minX;
             const a = toMax ? x + sx : t.minX + 0.6, b = toMax ? t.maxX - 0.6 : x;
-            if (b - a > 1) this._props.duct.push({ x0: a, x1: b, z0: czm - dw / 2, z1: czm + dw / 2, y0: dy, y1: dy + dh });
+            if (b - a > 1 && ok && clear(a, czm - dw / 2, b, czm + dw / 2, t.maxY)) this._props.duct.push({ x0: a, x1: b, z0: czm - dw / 2, z1: czm + dw / 2, y0: dy, y1: dy + dh });
           } else {
             const toMax = t.maxZ - (z + sz) < z - t.minZ;
             const a = toMax ? z + sz : t.minZ + 0.6, b = toMax ? t.maxZ - 0.6 : z;
-            if (b - a > 1) this._props.duct.push({ z0: a, z1: b, x0: cxm - dw / 2, x1: cxm + dw / 2, y0: dy, y1: dy + dh });
+            if (b - a > 1 && ok && clear(cxm - dw / 2, a, cxm + dw / 2, b, t.maxY)) this._props.duct.push({ z0: a, z1: b, x0: cxm - dw / 2, x1: cxm + dw / 2, y0: dy, y1: dy + dh });
           }
         }
       }
@@ -695,8 +976,11 @@ export class City {
         const alongX = rng() < 0.5, side = rng() < 0.5;
         for (let k = 0; k < n; k++) {
           const off = 0.75 + k * 0.28, r = 0.05 + rng() * 0.05;
-          if (alongX) this._props.pipe.push({ ax: 'x', a: t.minX + 0.6, b: t.maxX - 0.6, c: side ? t.minZ + off : t.maxZ - off, y: t.maxY + 0.25 + r, r });
-          else this._props.pipe.push({ ax: 'z', a: t.minZ + 0.6, b: t.maxZ - 0.6, c: side ? t.minX + off : t.maxX - off, y: t.maxY + 0.25 + r, r });
+          const c = alongX ? (side ? t.minZ + off : t.maxZ - off) : side ? t.minX + off : t.maxX - off;
+          const okP = alongX ? clear(t.minX, c - 0.2, t.maxX, c + 0.2, t.maxY) : clear(c - 0.2, t.minZ, c + 0.2, t.maxZ, t.maxY);
+          if (!okP) continue;
+          if (alongX) this._props.pipe.push({ ax: 'x', a: t.minX + 0.6, b: t.maxX - 0.6, c, y: t.maxY + 0.25 + r, r });
+          else this._props.pipe.push({ ax: 'z', a: t.minZ + 0.6, b: t.maxZ - 0.6, c, y: t.maxY + 0.25 + r, r });
         }
       }
       if (t.isCrown) continue;
@@ -704,33 +988,68 @@ export class City {
       const nV = 1 + Math.floor(rng() * 5);
       for (let k = 0; k < nV; k++) {
         const r = 0.1 + rng() * 0.22;
-        this._props.vent.push({ x: t.minX + 1.5 + rng() * (w - 3), z: t.minZ + 1.5 + rng() * (dd - 3), y: t.maxY, r, h: 0.4 + rng() * (r > 0.24 ? 1.0 : 0.6) });
+        const v = { x: t.minX + 1.5 + rng() * (w - 3), z: t.minZ + 1.5 + rng() * (dd - 3), y: t.maxY, r, h: 0.4 + rng() * (r > 0.24 ? 1.0 : 0.6) };
+        if (clear(v.x - r, v.z - r, v.x + r, v.z + r, t.maxY)) this._props.vent.push(v);
+      }
+      // big roofs: rows of packaged rooftop units and a cooling tower, so they never read as empty
+      const lr = mulberry32((Math.floor(t.minX * 9.1) * 2246822519) ^ (Math.floor(t.minZ * 3.3) * 3266489917) ^ Math.floor(t.maxY * 7));
+      if (w * dd > 500 && lr() < 0.85) {
+        const groups = Math.min(4, Math.floor((w * dd) / 450));
+        for (let g = 0; g < groups; g++) {
+          const n = 2 + Math.floor(lr() * 3), ux = 2.2 + lr() * 1.2, uz = 1.6 + lr() * 0.8, uy = 1.4 + lr() * 0.6, gp = 0.9;
+          const alongX = lr() < 0.5;
+          const gw = alongX ? n * ux + (n - 1) * gp : ux, gd = alongX ? uz : n * uz + (n - 1) * gp;
+          if (gw > w - 6 || gd > dd - 6) continue;
+          const x0 = t.minX + 3 + lr() * (w - 6 - gw), z0 = t.minZ + 3 + lr() * (dd - 6 - gd);
+          if (!clear(x0 - 1, z0 - 1, x0 + gw + 1, z0 + gd + 1, t.maxY)) continue;
+          used.push({ x0, z0, x1: x0 + gw, z1: z0 + gd, y: t.maxY });
+          for (let k = 0; k < n; k++) {
+            const ax = alongX ? x0 + k * (ux + gp) : x0, az = alongX ? z0 : z0 + k * (uz + gp);
+            const bx = alongX ? ux : ux, bz = alongX ? uz : uz;
+            this._props.ac.push({ x0: ax, z0: az, x1: ax + bx, z1: az + bz, y0: t.maxY + 0.25, y1: t.maxY + 0.25 + uy });
+            this._props.cooler.push({ kind: 'curb', x0: ax - 0.15, z0: az - 0.15, x1: ax + bx + 0.15, z1: az + bz + 0.15, y0: t.maxY, y1: t.maxY + 0.25 });
+            this.addBox(new Box(ax, t.maxY, az, ax + bx, t.maxY + 0.25 + uy, az + bz, 'prop'));
+          }
+        }
+        if (w * dd > 900 && lr() < 0.6) {
+          const r = 2.4 + lr() * 1.2, ch = 3.2 + lr() * 1.6;
+          const x = t.minX + r + 3 + lr() * (w - 2 * r - 6), z = t.minZ + r + 3 + lr() * (dd - 2 * r - 6);
+          if (clear(x - r - 0.5, z - r - 0.5, x + r + 0.5, z + r + 0.5, t.maxY)) {
+            used.push({ x0: x - r, z0: z - r, x1: x + r, z1: z + r, y: t.maxY });
+            this._props.cooler.push({ kind: 'tower', x, z, y: t.maxY, r, h: ch });
+            this.addBox(new Box(x - r, t.maxY, z - r, x + r, t.maxY + ch, z + r, 'prop'));
+            this.addPerch(x, t.maxY + ch + 0.1, z, 'tank');
+          }
+        }
       }
       // stair bulkhead with door
       if (w > 12 && dd > 12 && rng() < 0.7) {
         const bx = rng() < 0.5 ? t.minX + 2 : t.maxX - 6, bz = rng() < 0.5 ? t.minZ + 2 : t.maxZ - 5;
-        this._addRenderBox(bx, t.maxY, bz, bx + 4, t.maxY + 3.1, bz + 3, { color: '#8d8a84', style: [4, 3, 4, rng()] }, true, 'prop');
+        const sd = rng();
+        if (clear(bx, bz, bx + 4, bz + 3, t.maxY)) this._addRenderBox(bx, t.maxY, bz, bx + 4, t.maxY + 3.1, bz + 3, { color: '#8d8a84', style: [4, 3, 4, sd] }, true, 'prop');
       }
       // skylights
       if (rng() < 0.35 && w > 14 && dd > 14) {
         const n = 1 + Math.floor(rng() * 3);
         const sx = t.minX + 4 + rng() * (w - 12), sz = t.minZ + 4 + rng() * (dd - 10);
-        for (let k = 0; k < n; k++) this._props.skylight.push({ x: sx + k * 3.2, z: sz, y: t.maxY, w: 2.4, d: 3.5 });
+        for (let k = 0; k < n; k++) if (clear(sx + k * 3.2 - 1.3, sz - 1.8, sx + k * 3.2 + 1.3, sz + 1.8, t.maxY)) this._props.skylight.push({ x: sx + k * 3.2, z: sz, y: t.maxY, w: 2.4, d: 3.5 });
       }
       // solar arrays on low residential roofs
       if ((d === 0 || d === 4) && h < 60 && w > 14 && dd > 12 && rng() < 0.3) {
         const rows = Math.floor((dd - 6) / 2.6);
         const len = Math.min(10, w - 6);
         const sx = t.minX + 3 + rng() * (w - 6 - len);
-        for (let r = 0; r < rows; r++) this._props.solar.push({ x: sx + len / 2, z: t.minZ + 3 + r * 2.6, y: t.maxY, len });
+        for (let r = 0; r < rows; r++) if (clear(sx, t.minZ + 2 + r * 2.6, sx + len, t.minZ + 4 + r * 2.6, t.maxY)) this._props.solar.push({ x: sx + len / 2, z: t.minZ + 3 + r * 2.6, y: t.maxY, len });
       }
       if ((d === 0 || d === 1 || d === 2 || (d === 4 && h < 90)) && rng() < 0.45 && t === tiers[tiers.length - 1]) {
         const r = 2.2 + rng() * 0.8;
         const x = t.minX + r + 1 + rng() * (w - 2 * r - 2), z = t.minZ + r + 1 + rng() * (dd - 2 * r - 2);
         const legH = 3 + rng() * 2, tankH = 4 + rng() * 1.5;
-        this._props.tank.push({ x, z, y: t.maxY, r, legH, tankH });
-        this.addBox(new Box(x - r, t.maxY + legH, z - r, x + r, t.maxY + legH + tankH, z + r, 'prop'));
-        this.addPerch(x, t.maxY + legH + tankH + 1.2, z, 'tank');
+        if (clear(x - r, z - r, x + r, z + r, t.maxY)) {
+          this._props.tank.push({ x, z, y: t.maxY, r, legH, tankH });
+          this.addBox(new Box(x - r, t.maxY + legH, z - r, x + r, t.maxY + legH + tankH, z + r, 'prop'));
+          this.addPerch(x, t.maxY + legH + tankH + 1.2, z, 'tank');
+        }
       }
       if (rng() < 0.2 && t === tiers[tiers.length - 1]) {
         const x = t.minX + 2 + rng() * (w - 4), z = t.minZ + 2 + rng() * (dd - 4);
@@ -1187,6 +1506,7 @@ export class City {
     this._buildPark(m);
     this._buildProps(m, col);
     buildCityDetails(this);
+    buildRoofscape(this);
     this._buildLamps(m);
     this._buildTrees(m, col);
     this._buildDocks(m, col);
@@ -1339,13 +1659,15 @@ export class City {
       });
       this.group.add(mesh);
     }
-    if (P.crown.length) {
-      // glowing crown strips on tall towers: thin boxes around the top edge
-      const mat = createNightGlowMaterial(0xbfe8ff, 0.0, 2.2);
+    for (const warm of [false, true]) {
+      // glowing crown strips on tall towers: thin boxes around the top edge (cool LED or warm floodlit)
+      const list = P.crown.filter((c) => !!c.warm === warm);
+      if (!list.length) continue;
+      const mat = warm ? createNightGlowMaterial(0xffc27a, 0.0, 2.6) : createNightGlowMaterial(0xbfe8ff, 0.0, 2.2);
       const geo = new THREE.BoxGeometry(1, 1, 1);
-      const mesh = new THREE.InstancedMesh(geo, mat, P.crown.length * 4);
+      const mesh = new THREE.InstancedMesh(geo, mat, list.length * 4);
       let k = 0;
-      for (const c of P.crown) {
+      for (const c of list) {
         const t = c.big ? 1.2 : 0.5;
         const y = c.y - (c.big ? 2 : 1.2);
         const w = c.x1 - c.x0, d = c.z1 - c.z0;
@@ -1447,6 +1769,11 @@ export class City {
   }
 
   _buildTrees(m, col) {
+    // roof-garden trees planted in terrace planters
+    for (const t of this._props.roofTree) {
+      this.trees.push({ x: t.x, z: t.z, s: t.s, y: t.y, roof: true });
+      this.addBox(new Box(t.x - 0.25, t.y, t.z - 0.25, t.x + 0.25, t.y + 4.5 * t.s, t.z + 0.25, 'prop'));
+    }
     const n = this.trees.length;
     const trunkMat = new THREE.MeshStandardMaterial({ color: 0x3d2e22, roughness: 0.95 });
     const trunk = new THREE.CylinderGeometry(0.16, 0.34, 5.2, 7);
@@ -1466,7 +1793,7 @@ export class City {
     const q = new THREE.Quaternion(), s = new THREE.Vector3(), v = new THREE.Vector3();
     const pits = [];
     this.trees.forEach((t, i) => {
-      const y = t.park ? SIDEWALK_H + 0.02 : SIDEWALK_H;
+      const y = t.y ?? (t.park ? SIDEWALK_H + 0.02 : SIDEWALK_H);
       q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rng() * 6.28);
       s.setScalar(t.s);
       v.set(t.x, y, t.z);
@@ -1482,7 +1809,7 @@ export class City {
       if (rng() < 0.07) col.setHSL(0.06 + rng() * 0.05, 0.5, 0.26); // autumn accents
       crowns.setColorAt(i, col);
       if (t.park) this.addBox(new Box(t.x - 0.4, 0, t.z - 0.4, t.x + 0.4, 5 * t.s, t.z + 0.4, 'prop'));
-      else pits.push(t);
+      else if (!t.roof) pits.push(t);
     });
     trunks.castShadow = crowns.castShadow = true;
     trunks.receiveShadow = crowns.receiveShadow = true;

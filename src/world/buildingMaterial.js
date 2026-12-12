@@ -350,6 +350,8 @@ function proceduralFacade(S, P) {
   const tIs = (a, b) => type.greaterThan(a).and(type.lessThan(b));
   const isStone = type.lessThan(0.5), isCurtain = tIs(0.5, 1.5), isRibbon = tIs(1.5, 2.5), isBrick = tIs(2.5, 3.5), isPlain = tIs(3.5, 4.5), isInd = type.greaterThan(4.5);
   const F1 = (b) => select(b, float(1.0), float(0.0));
+  // thin relief pieces (pilasters, slabs, belt courses) are trim, not walls with windows
+  const trim = min(BS.x, BS.z).lessThan(0.75).or(BS.y.lessThan(0.6));
 
   // fit an integer number of window columns to the face
   const nCol = max(1.0, floor(wFace.div(colW).add(0.5)));
@@ -430,6 +432,13 @@ function proceduralFacade(S, P) {
     const bfar = smoothstep(0.3, 0.8, max(baa.x, baa.y));
     const bc = mix(base.mul(hash21(bid.add(seed)).mul(0.36).add(0.82)), vec3(0.72, 0.7, 0.66), mortar.mul(0.75));
     wall.assign(mix(bc, base.mul(1.02), bfar));
+  }).ElseIf(isPlain.and(trim), () => {
+    // relief trim (pilasters, slabs, belt courses): smooth dressed stone, horizontal joints only
+    const yc = W.y.div(0.9);
+    const jy = band(fract(yc), 0.025, 1.0, fwidth(yc).add(0.01)).oneMinus();
+    wall.mulAssign(mix(jy.mul(0.1), float(0.0), smoothstep(0.08, 0.3, fwidth(yc))).oneMinus());
+    wall.mulAssign(hash21(vec2(floor(yc), seed)).mul(0.05).add(0.975));
+    wallRough.assign(0.8);
   }).ElseIf(isStone.or(isPlain), () => {
     // dressed stone / precast panels
     const yc = W.y.div(0.75);
@@ -454,7 +463,7 @@ function proceduralFacade(S, P) {
   });
   // weathering: large-scale blotches, rain streaks below openings, street grime
   wall.mulAssign(bnoise.mul(0.28).add(0.86));
-  const streak = noise2(vec2(uf.mul(1.7).add(seed.mul(31.0)), W.y.mul(0.05))).mul(smoothstep(0.55, 0.0, abs(cf.x.sub(0.5)))).mul(far.mul(0.6).oneMinus());
+  const streak = select(trim, float(0.0), noise2(vec2(uf.mul(1.7).add(seed.mul(31.0)), W.y.mul(0.05))).mul(smoothstep(0.55, 0.0, abs(cf.x.sub(0.5)))).mul(far.mul(0.6).oneMinus()));
   wall.mulAssign(smoothstep(0.55, 0.95, streak).mul(0.22).oneMinus());
   wall.mulAssign(mix(float(1.0), mix(0.62, 1.0, smoothstep(0.0, 2.8, W.y)), onGroundF));
   // floor slab band & window sill / lintel (stone and brick)
@@ -517,7 +526,9 @@ function proceduralFacade(S, P) {
 
     // glass colour
     const tinted = F1(isCurtain);
-    const tint = mix(mix(mix(vec3(0.16, 0.26, 0.3), vec3(0.24, 0.3, 0.28), fract(seed.mul(7.13))), vec3(0.32, 0.26, 0.18), step(0.78, fract(seed.mul(3.7)))), vec3(0.1, 0.16, 0.26), step(0.88, fract(seed.mul(5.9))));
+    // curtain walls take their glass tint from the building colour; panels vary slightly
+    const panelV = hash21(gid.add(seed.mul(9.0))).mul(0.16).add(0.92);
+    const tint = select(isCurtain, base.mul(panelV), mix(mix(mix(vec3(0.16, 0.26, 0.3), vec3(0.24, 0.3, 0.28), fract(seed.mul(7.13))), vec3(0.32, 0.26, 0.18), step(0.78, fract(seed.mul(3.7)))), vec3(0.1, 0.16, 0.26), step(0.88, fract(seed.mul(5.9)))));
     const interior = vec3(0.0).toVar();
     If(far.lessThan(0.99).and(glass.greaterThan(0.01)), () => {
       const depth = select(store, float(6.0), clamp(cellSize.x.mul(1.5), 3.0, 7.5));
